@@ -3,6 +3,8 @@ package ui;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.util.Arrays;
+import java.util.function.BiConsumer;
 
 public class RegisterView extends JPanel {
 
@@ -19,7 +21,7 @@ public class RegisterView extends JPanel {
     private final Color TEXTO = new Color(32, 33, 36);
     private final Color GRIS = new Color(95, 99, 104);
 
-    public RegisterView(Runnable alVolverLogin) {
+    public RegisterView(Runnable alVolverLogin, BiConsumer<String, char[]> alRegistrar) {
 
         setLayout(new GridBagLayout());
         setBackground(FONDO);
@@ -128,16 +130,14 @@ public class RegisterView extends JPanel {
         // EVENTOS
         botonRegistrar.addActionListener(e -> {
 
-            String usuario = campoUsuario.getText();
-            String correo = campoCorreo.getText();
+            String usuario = campoUsuario.getText().trim();
+            String correo = campoCorreo.getText().trim();
 
-            String contrasena = new String(campoContrasena.getPassword());
-            String repetir = new String(campoRepetirContrasena.getPassword());
+            char[] contrasena = campoContrasena.getPassword();
+            char[] repetir = campoRepetirContrasena.getPassword();
 
-            if (usuario.trim().isEmpty() ||
-                correo.trim().isEmpty() ||
-                contrasena.isEmpty() ||
-                repetir.isEmpty()) {
+            if (usuario.isEmpty() || correo.isEmpty() ||
+                contrasena.length == 0 || repetir.length == 0) {
 
                 JOptionPane.showMessageDialog(
                         this,
@@ -145,32 +145,24 @@ public class RegisterView extends JPanel {
                         "Campos incompletos",
                         JOptionPane.WARNING_MESSAGE
                 );
-
                 return;
             }
 
-            if (!contrasena.equals(repetir)) {
+            boolean coinciden = Arrays.equals(contrasena, repetir);
+            Arrays.fill(repetir, '\0'); // ya no la necesitamos
 
+            if (!coinciden) {
+                Arrays.fill(contrasena, '\0');
                 JOptionPane.showMessageDialog(
                         this,
                         "Las contraseñas no coinciden.",
                         "Error",
                         JOptionPane.ERROR_MESSAGE
                 );
-
                 return;
             }
 
-            System.out.println("Registro visual:");
-            System.out.println("Usuario: " + usuario);
-            System.out.println("Correo: " + correo);
-
-            JOptionPane.showMessageDialog(
-                    this,
-                    "Registro preparado correctamente.",
-                    "MiCloud",
-                    JOptionPane.INFORMATION_MESSAGE
-            );
+            alRegistrar.accept(usuario, contrasena); // Prueba se encarga del resto
         });
 
         botonVolverLogin.addActionListener(e -> alVolverLogin.run());

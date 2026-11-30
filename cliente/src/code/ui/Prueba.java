@@ -6,13 +6,18 @@ import java.util.Arrays;
 import java.util.Base64;
 
 import java.security.KeyFactory;
+import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 
+import org.json.JSONObject;
+
 import cypher.AES;
 import cypher.PasswordManager;
+import cypher.RSA;
+import cypher.RandKeyGenerator;
 import service.ApiClient;
 import service.SessionManager;
 
@@ -24,6 +29,7 @@ public class Prueba {
         CardLayout cartas = new CardLayout();
         JPanel contenedor = new JPanel(cartas);
 
+        // ===================== LOGIN =====================
         contenedor.add(new LoginView(
                 () -> cartas.show(contenedor, "REGISTRO"),
                 (usuario, contrasena) -> {
@@ -35,7 +41,7 @@ public class Prueba {
                             byte[][] partes = PasswordManager.SplitPass(new String(contrasena));
                             Arrays.fill(contrasena, '\0');
 
-                            // Login con la primera mitad
+                            // 1. Login con la primera mitad
                             String authSecret = Base64.getEncoder().encodeToString(partes[0]);
                             String respuesta = ApiClient.Login(usuario, authSecret);
 
@@ -44,22 +50,22 @@ public class Prueba {
                                 return false; // credenciales incorrectas
                             }
 
-                            // Sacar los datos de la respuesta (vienen en Base64)
+                            // 2. Sacar los datos de la respuesta (vienen en Base64)
                             byte[] publicKeyBytes = Base64.getDecoder().decode(ApiClient.extraerCampo(respuesta, "publicKey"));
                             byte[] privateKeyEnc = Base64.getDecoder().decode(ApiClient.extraerCampo(respuesta, "privateKeyEnc"));
                             byte[] iv = Base64.getDecoder().decode(ApiClient.extraerCampo(respuesta, "iv"));
 
-                            // Descifrar la clave privada con la segunda mitad
+                            // 3. Descifrar la clave privada con la segunda mitad
                             byte[] privateKeyBytes = AES.Decode(privateKeyEnc, partes[1], iv);
                             Arrays.fill(partes[1], (byte) 0);
 
-                            // Convertir los bytes en objetos de clave RSA
+                            // 4. Convertir los bytes en objetos de clave RSA
                             KeyFactory fabrica = KeyFactory.getInstance("RSA");
                             PrivateKey privateKey = fabrica.generatePrivate(new PKCS8EncodedKeySpec(privateKeyBytes));
                             PublicKey publicKey = fabrica.generatePublic(new X509EncodedKeySpec(publicKeyBytes));
                             Arrays.fill(privateKeyBytes, (byte) 0);
 
-                            // Guardar la sesión
+                            // 5. Guardar la sesión
                             return SessionManager.Login(usuario, privateKey, publicKey, ApiClient.getRefreshToken());
                         }
 
@@ -90,10 +96,79 @@ public class Prueba {
                 }
         ), "LOGIN");
 
+        // ===================== REGISTRO =====================
         contenedor.add(new RegisterView(
-                () -> cartas.show(contenedor, "LOGIN")
+                () -> cartas.show(contenedor, "LOGIN"),
+                (usuario, contrasena) -> {
+
+                    new SwingWorker<String, Void>() {
+
+                        @Override
+                        protected String doInBackground() {
+                            byte[][] partes = PasswordManager.SplitPass(new String(contrasena));
+                            Arrays.fill(contrasena, '\0');
+
+                            // 1. Generar un par de claves RSA nuevo
+                            KeyPair claves = RSA.GenerarParDeClaves();
+
+                            // 2. Cifrar la clave privada con la segunda mitad
+                            byte[] iv = RandKeyGenerator.GenKey(12);
+                            byte[] privateKeyBytes = claves.getPrivate().getEncoded();
+                            byte[] privateKeyEnc = AES.Encode(privateKeyBytes, partes[1], iv);
+                            Arrays.fill(privateKeyBytes, (byte) 0);
+                            Arrays.fill(partes[1], (byte) 0);
+
+                            // 3. Enviarlo todo en Base64
+                            Base64.Encoder b64 = Base64.getEncoder();
+                            String respuesta = ApiClient.Register(
+                                    usuario,
+                                    b64.encodeToString(partes[0]),                       // authSecret
+                                    b64.encodeToString(claves.getPublic().getEncoded()), // clave pública
+                                    b64.encodeToString(privateKeyEnc),                   // clave privada cifrada
+                                    "",                                                  // salt (pendiente)
+                                    b64.encodeToString(iv)
+                            );
+
+                            // 4. null si fue bien; si no, el mensaje de error del servidor
+                            JSONObject json = new JSONObject(respuesta);
+                            return json.optBoolean("ok") ? null : json.optString("error", "Error desconocido");
+                        }
+
+                        @Override
+                        protected void done() {
+                            try {
+                                String error = get();
+                                if (error == null) {
+                                    JOptionPane.showMessageDialog(
+                                            ventana,
+                                            "Cuenta creada. Ya puedes iniciar sesión.",
+                                            "Registro completado",
+                                            JOptionPane.INFORMATION_MESSAGE
+                                    );
+                                    cartas.show(contenedor, "LOGIN");
+                                } else {
+                                    JOptionPane.showMessageDialog(
+                                            ventana,
+                                            error,
+                                            "Error en el registro",
+                                            JOptionPane.ERROR_MESSAGE
+                                    );
+                                }
+                            } catch (Exception ex) {
+                                JOptionPane.showMessageDialog(
+                                        ventana,
+                                        "No se pudo conectar con el servidor.\n¿Está arrancado?",
+                                        "Error de conexión",
+                                        JOptionPane.ERROR_MESSAGE
+                                );
+                            }
+                        }
+
+                    }.execute();
+                }
         ), "REGISTRO");
 
+        // ===================== PRINCIPAL =====================
         contenedor.add(new MainView(
                 () -> cartas.show(contenedor, "LOGIN")
         ), "MAIN");
