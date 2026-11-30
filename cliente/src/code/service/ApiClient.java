@@ -6,11 +6,22 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 
 public class ApiClient
 {
     private static final String BASE_URL = "http://localhost:8080/api";
     private static final HttpClient client = HttpClient.newHttpClient();
+
+    //Tamanyo de bloque: 64MB
+    private static final int CHUNK_SIZE = 64 * 1024 * 1024;
 
     //Token corto (10 min) funciona dentro de Authorization
     private static String jwtToken = null; 
@@ -206,20 +217,21 @@ public class ApiClient
         }
     }
 
-    //Subir Archivos Cifrado
-    public static String PostFile(String fileName, String content, String iv, String aesKey)
+    //Subir Archivos Cifrado (POST)
+    public static String InitiateUpload(String fileName, long fileSize, String iv, String aesKey, int totalChunks)
     {
         try
         {
             String json = "{"
                 + "\"fileName\":\"" + esc(fileName) + "\","
-                + "\"content\":\"" + esc(content) + "\","
+                + "\"content\":\"" + fileSize + ","
                 + "\"iv\":\"" + esc(iv) + "\","
-                + "\"aesKey\":\"" + esc(aesKey) + "\""
+                + "\"aesKey\":\"" + esc(aesKey) + "\","
+                + "\"totalChunks\":" + totalChunks
                 + "}";
 
             HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(BASE_URL + "/files"))
+                    .uri(URI.create(BASE_URL + "/files/upload"))
                     .header("Authorization", "Bearer " + jwtToken)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(json))
@@ -229,17 +241,59 @@ public class ApiClient
         }
         catch (Exception e)
         {
-            throw new RuntimeException("Error en PostFile: " + e.getMessage(), e);
+            throw new RuntimeException("Error en InitiateUpload: " + e.getMessage(), e);
         }
     }
 
-    //Descargar Archivo por ID (GET)
-    public static String GetFile(String fileId)
+    //Subir bloque de archivo (POST)
+    public static String UploadChunk(String uploadId, int chunkNumber, String iv, String chunk)
     {
         try
         {
             HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(BASE_URL + "/files/" + encUrl(fileId)))
+                    .uri(URI.create(BASE_URL + "/files/upload/" + encUrl(uploadId) + "/chunk/" + chunkNumber))
+                    .header("Authorization", "Bearer " + jwtToken)
+                    .header("Content-Type", "application/octet-stream")
+                    .POST(HttpRequest.BodyPublishers.ofString(chunk))
+                    .build();
+
+            //Falta pasar el iv para descodificar el Chunk
+            return enviar(req);
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException("Error en UploadChunk: " + e.getMessage(), e);
+        }
+    }
+
+    // Finalizar transferencia de archivo (POST)
+    public static String CompleteUpload(String uploadId)
+    {
+        try
+        {
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(BASE_URL + "/files/upload/" + encUrl(uploadId) + "/complete"))
+                    .header("Authorization", "Bearer " + jwtToken)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                    .build();
+
+            return enviar(req);
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException("Error en CompleteUpload: " + e.getMessage(), e);
+        }
+    }
+
+
+    //Obtener metadatos del archivo (GET)
+    public static String GetFileMetadata(String fileId)
+    {
+        try
+        {
+            HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/files/" + encUrl(fileId) + "/metadata"))
                 .header("Authorization", "Bearer " + jwtToken)
                 .GET()
                 .build();
@@ -248,7 +302,52 @@ public class ApiClient
         }
         catch (Exception e)
         {
-            throw new RuntimeException("Error en GetFile: " + e.getMessage(), e);
+            throw new RuntimeException("Error en GetFileMetadata: " + e.getMessage(), e);
+        }
+    }
+
+    //Descargar bloque de archivo (GET)
+    public static String GetFileMetadata(String fileId, int chunkNumber)
+    {
+        try
+        {
+            HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/files/" + encUrl(fileId) + "/chunk/" + chunkNumber))
+                .header("Authorization", "Bearer " + jwtToken)
+                .GET()
+                .build();
+
+                HttpResponse<String> res = client.send(req, BodyHandlers.ofString());
+
+                if(res.statusCode() < 200 || res.statusCode() >= 300)
+                {
+                    throw new RuntimeException("Error HTTP " + res.statusCode() + ": " + new String(res.body(), StandardCharsets.UTF_8));
+                }
+
+                return res.body();
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException("Error en GetFileMetadata: " + e.getMessage(), e);
+        }
+    }
+
+    //Verificar estado de archivo (GET)
+    public static String VerifyDownload(String fileId)
+    {
+        try
+        {
+            HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/files/" + encUrl(fileId) + "/status"))
+                .header("Authorization", "Bearer " + jwtToken)
+                .GET()
+                .build();
+
+            return enviar(req);
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException("Error en VerifyDownload: " + e.getMessage(), e);
         }
     }
 
