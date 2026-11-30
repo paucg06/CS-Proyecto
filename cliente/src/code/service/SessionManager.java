@@ -1,3 +1,4 @@
+package service;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.time.Instant;
@@ -7,7 +8,6 @@ import org.json.JSONObject;
 public class SessionManager
 {
     private static String userName;
-    private static int userId;
 
     private static PrivateKey privateKey;
     private static PublicKey publicKey;
@@ -23,11 +23,6 @@ public class SessionManager
         return userName;
     }
 
-    public static int getUserId()
-    {
-        return userId;
-    }
-
     public static PrivateKey getPrivateKey()
     {
         return privateKey;
@@ -38,13 +33,11 @@ public class SessionManager
         return publicKey;
     }
 
-    public static boolean Login(String userName, int userId, PrivateKey privateKey, PublicKey publicKey, String refreshToken)
+    public static boolean Login(String userName, PrivateKey privateKey, PublicKey publicKey, String refreshToken)
     {
-        //Comprueba las entradas y si se hace logout correctamente.
-        if(userName != null && !userName.isBlank() && userId >= 0 && privateKey != null && publicKey != null && refreshToken != null && !refreshToken.isBlank() && Logout())
+        if(userName != null && !userName.isBlank() && privateKey != null && publicKey != null && refreshToken != null && !refreshToken.isBlank() && Logout())
         {
             SessionManager.userName = userName;
-            SessionManager.userId = userId;
             SessionManager.privateKey = privateKey;
             SessionManager.publicKey = publicKey;
             SessionManager.refreshToken = refreshToken;
@@ -60,7 +53,6 @@ public class SessionManager
         try
         {
             userName = null;
-            userId = -1;
             exp = -1;
             if(privateKey != null)
                 privateKey.destroy();
