@@ -1,3 +1,5 @@
+package cypher;
+
 import java.security.SecureRandom;
 
 public class RandKeyGenerator
