@@ -2,6 +2,7 @@ package ui;
 
 import javax.swing.*;
 import java.awt.*;
+import java.util.Arrays;
 
 public class Prueba {
     public static void main(String[] args) {
@@ -13,8 +14,15 @@ public class Prueba {
 
         contenedor.add(new LoginView(
                 () -> cartas.show(contenedor, "REGISTRO"),
-                () -> cartas.show(contenedor, "MAIN")
-        ), "LOGIN");
+                (usuario, contrasena) -> {
+                        System.out.println("Login con usuario: " + usuario);
+                        System.out.println("Longitud contraseña " + contrasena.length);
+
+                        Arrays.fill(contrasena, '\0'); // borra la contraseña de memoria
+
+                        cartas.show(contenedor, "MAIN");
+                }
+        ));
 
         contenedor.add(new RegisterView(
                 () -> cartas.show(contenedor, "LOGIN")

@@ -3,6 +3,7 @@ package ui;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.util.function.BiConsumer;
 
 public class LoginView extends JPanel {
 
@@ -16,7 +17,7 @@ public class LoginView extends JPanel {
     private final Color TEXTO = new Color(32, 33, 36);
     private final Color GRIS = new Color(95, 99, 104);
 
-    public LoginView(Runnable alIrAlRegistro, Runnable alEntrar) {
+    public LoginView(Runnable alIrAlRegistro, BiConsumer<String, char[]> alEntrar) {
 
         setLayout(new GridBagLayout());
         setBackground(FONDO);
@@ -114,11 +115,20 @@ public class LoginView extends JPanel {
         // EVENTOS
         botonEntrar.addActionListener(e -> {
 
-            String usuario = campoUsuario.getText();
+            String usuario = campoUsuario.getText().trim();
+            char[] contrasena = campoContrasena.getPassword();
 
-            System.out.println("Intento de inicio: " + usuario);
+            if (usuario.isEmpty() || contrasena.length == 0) {
+                JOptionPane.showMessageDialog(
+                    this,
+                    "Por favor, completa todos los campos.",
+                    "Campos incompletos",
+                    JOptionPane.WARNING_MESSAGE
+                );
+                return; // corta aquí: no se intenta entrar
+            }
 
-            alEntrar.run();
+            alEntrar.accept(usuario, contrasena); // "avisa" a quien creó la vista
         });
 
         botonIrAlRegistro.addActionListener(e -> alIrAlRegistro.run());
