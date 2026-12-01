@@ -2,8 +2,10 @@ package ui;
 
 import javax.swing.*;
 import java.awt.*;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 
 import java.security.KeyFactory;
 import java.security.KeyPair;
@@ -12,6 +14,7 @@ import java.security.PublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import cypher.AES;
@@ -19,6 +22,7 @@ import cypher.PasswordManager;
 import cypher.RSA;
 import cypher.RandKeyGenerator;
 import service.ApiClient;
+import service.ArchivoInfo;
 import service.SessionManager;
 
 public class Prueba {
@@ -28,6 +32,9 @@ public class Prueba {
 
         CardLayout cartas = new CardLayout();
         JPanel contenedor = new JPanel(cartas);
+
+        // Se crea antes que el login porque el login necesita pasarle los archivos
+        MainView mainView = new MainView(() -> cartas.show(contenedor, "LOGIN"));
 
         // ===================== LOGIN =====================
         contenedor.add(new LoginView(
@@ -74,6 +81,7 @@ public class Prueba {
                             try {
                                 if (get()) {
                                     cartas.show(contenedor, "MAIN");
+                                    cargarArchivos(mainView, ventana);
                                 } else {
                                     JOptionPane.showMessageDialog(
                                             ventana,
@@ -169,13 +177,55 @@ public class Prueba {
         ), "REGISTRO");
 
         // ===================== PRINCIPAL =====================
-        contenedor.add(new MainView(
-                () -> cartas.show(contenedor, "LOGIN")
-        ), "MAIN");
+        contenedor.add(mainView, "MAIN");
 
         ventana.add(contenedor);
         ventana.setSize(700, 450);
         ventana.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         ventana.setVisible(true);
+    }
+
+    // Pide al servidor los archivos del usuario y se los pasa a MainView
+    private static void cargarArchivos(MainView mainView, JFrame ventana) {
+
+        new SwingWorker<List<ArchivoInfo>, Void>() {
+
+            @Override
+            protected List<ArchivoInfo> doInBackground() {
+                JSONObject json = new JSONObject(ApiClient.ListFiles());
+
+                if (!json.optBoolean("ok")) {
+                    throw new IllegalStateException(json.optString("error", "Error desconocido"));
+                }
+
+                List<ArchivoInfo> archivos = new ArrayList<>();
+                JSONArray files = json.getJSONArray("files");
+
+                for (int i = 0; i < files.length(); i++) {
+                    JSONObject f = files.getJSONObject(i);
+                    archivos.add(new ArchivoInfo(
+                            String.valueOf(f.get("id")),
+                            f.getString("fileName"),
+                            f.getString("owner")
+                    ));
+                }
+                return archivos;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    mainView.mostrarArchivos(get(), SessionManager.getUserName());
+                } catch (Exception ex) {
+                    JOptionPane.showMessageDialog(
+                            ventana,
+                            "No se pudieron cargar los archivos.",
+                            "Error",
+                            JOptionPane.ERROR_MESSAGE
+                    );
+                }
+            }
+
+        }.execute();
     }
 }

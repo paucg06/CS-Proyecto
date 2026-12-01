@@ -5,7 +5,9 @@ import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.List;
 
+import service.ArchivoInfo;
 import ui.components.Sidebar;
 import ui.components.Topbar;
 
@@ -14,6 +16,7 @@ public class MainView extends JPanel {
     private CardLayout cartas;
     private JPanel contenido;
     private Topbar barraSuperior;
+    private JPanel listaArchivos; // se rellena con mostrarArchivos()
 
     private final Color FONDO = new Color(248, 249, 250);
     private final Color TEXTO = new Color(32, 33, 36);
@@ -49,6 +52,28 @@ public class MainView extends JPanel {
         add(contenido, BorderLayout.CENTER);
 
         cambiarSeccion("MIS_ARCHIVOS");
+    }
+
+    // MOSTRAR ARCHIVOS REALES (lo llama Prueba con los datos del servidor)
+    public void mostrarArchivos(List<ArchivoInfo> archivos, String usuarioActual) {
+
+        listaArchivos.removeAll();
+        listaArchivos.add(crearFilaArchivo("Nombre", "Propietario", "Modificado", "Tamaño", true));
+
+        if (archivos.isEmpty()) {
+            JLabel vacio = new JLabel("No tienes archivos todavía.");
+            vacio.setBorder(new EmptyBorder(13, 12, 13, 5));
+            vacio.setForeground(GRIS);
+            listaArchivos.add(vacio);
+        }
+
+        for (ArchivoInfo a : archivos) {
+            String propietario = a.propietario().equals(usuarioActual) ? "Yo" : a.propietario();
+            listaArchivos.add(crearFilaArchivo("📄  " + a.nombre(), propietario, "—", "—", false));
+        }
+
+        listaArchivos.revalidate();
+        listaArchivos.repaint();
     }
 
     // CAMBIAR SECCIÓN
@@ -224,39 +249,16 @@ public class MainView extends JPanel {
         return tarjeta;
     }
 
-    // LISTA DE ARCHIVOS
+    // LISTA DE ARCHIVOS (vacía al principio, solo con la cabecera)
     private JPanel crearListaArchivos() {
 
-        JPanel lista = new JPanel(new GridLayout(0, 1, 0, 0));
-        lista.setBackground(Color.WHITE);
+        listaArchivos = new JPanel(new GridLayout(0, 1, 0, 0));
+        listaArchivos.setBackground(Color.WHITE);
+        listaArchivos.setBorder(BorderFactory.createLineBorder(BORDE));
 
-        lista.setBorder(BorderFactory.createLineBorder(BORDE));
+        listaArchivos.add(crearFilaArchivo("Nombre", "Propietario", "Modificado", "Tamaño", true));
 
-        // CABECERA
-        JPanel cabecera = crearFilaArchivo(
-                "Nombre", "Propietario", "Modificado", "Tamaño", true
-        );
-
-        lista.add(cabecera);
-
-        // ARCHIVOS DE EJEMPLO
-        lista.add(crearFilaArchivo(
-                "📄  Trabajo.pdf", "Yo", "Hoy", "2,4 MB", false
-        ));
-
-        lista.add(crearFilaArchivo(
-                "🖼  Fotografía.png", "Yo", "Ayer", "1,8 MB", false
-        ));
-
-        lista.add(crearFilaArchivo(
-                "📊  Presentación.pptx", "Yo", "12 nov 2026", "4,2 MB", false
-        ));
-
-        lista.add(crearFilaArchivo(
-                "📝  Apuntes.docx", "Yo", "10 nov 2026", "850 KB", false
-        ));
-
-        return lista;
+        return listaArchivos;
     }
 
     // FILAS DE ARCHIVOS
