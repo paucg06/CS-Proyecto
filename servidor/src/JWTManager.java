@@ -52,7 +52,7 @@ public class JWTManager {
         }
         catch (Exception e)
         {
-            System.err.println("Error al generar el token JWT.");
+            System.err.println("Error al generar el token JWT. " + e);
             return null;
         }
     }
@@ -66,28 +66,20 @@ public class JWTManager {
 
     private static Claims GetClaims(String token) {
         try {
-            if (token == null || token.isBlank()) {
-                return null;
-            }
+            if (token == null || token.isBlank()) return null;
 
             String[] parts = token.split("\\.");
-            if (parts.length != 3) {
-                return null;
-            }
+            if (parts.length != 3) return null;
 
             //Validar cabecera codificada en Base64URL sin decodificar JSON
-            if (!HEADER_JSON.equals(parts[0])) {
-                return null;
-            }
+            if (!HEADER_JSON.equals(parts[0])) return null;
 
             //Verificar firma HMAC-SHA256 en tiempo constante
             String signingInput = parts[0] + "." + parts[1];
             byte[] expectedSig = SignHmacSha256(signingInput, GetSECURITY());
             byte[] actualSig = BASE64_URL_DECODER.decode(parts[2]);
 
-            if (!MessageDigest.isEqual(expectedSig, actualSig)) {
-                return null;
-            }
+            if (!MessageDigest.isEqual(expectedSig, actualSig)) return null;
 
             //Parsear payload con org.json y validar expiración y campos clave
             String payloadJson = new String(BASE64_URL_DECODER.decode(parts[1]), StandardCharsets.UTF_8);
@@ -95,17 +87,13 @@ public class JWTManager {
 
             long exp = payload.getLong("exp");
             long now = Instant.now().getEpochSecond();
-            if (exp <= now) {
-                return null;
-            }
+            if (exp <= now) return null;
 
             String subject = payload.getString("sub");
             String role = payload.getString("role");
             String jti = payload.getString("jti");
 
-            if (subject == null || subject.isBlank() || role == null || role.isBlank()) {
-                return null;
-            }
+            if (subject == null || subject.isBlank() || role == null || role.isBlank()) return null;
 
             return new Claims(subject, role, jti, exp);
         } catch (Exception e) {
