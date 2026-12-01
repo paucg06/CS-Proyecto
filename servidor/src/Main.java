@@ -5,9 +5,9 @@ public class Main
         try
         {
             ServerDb.inicializar();
-            ApiServer.Iniciar(8080);
             PasswordManager.ComprobarConfiguracion();
             ServerDb.limpiarTokensCaducados();
+            ApiServer.Iniciar(8080);
         }
         catch (Exception e)
         {

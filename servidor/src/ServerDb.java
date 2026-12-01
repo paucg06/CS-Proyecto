@@ -1,5 +1,13 @@
 import java.io.File;
-import java.sql.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Instant;
 
 public class ServerDb
@@ -33,47 +41,22 @@ public class ServerDb
         return conn;
     }
 
-    //ACG ns si ESTA FUNCION la queres en un archivo aparte, si es asi okay, pero de momento esta asi :D 
+    //Ahora lee el archivo .sql
     public static void inicializar()
     {
-        String sqlUsuario =
-            "CREATE TABLE IF NOT EXISTS USUARIO (" +
-            "  id            INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  Username      TEXT    NOT NULL UNIQUE," +
-            "  Password      TEXT    NOT NULL," +
-            "  Public_Key    TEXT," +
-            "  Private_Key   TEXT," +
-            "  Salt_de_Login TEXT" +
-            ");";
-
-        String sqlArchivo =
-            "CREATE TABLE IF NOT EXISTS ARCHIVO (" +
-            "  id           INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  Usuario      TEXT    NOT NULL," +
-            "  Nombre       TEXT," +
-            "  AES_key      TEXT," +
-            "  Ruta_Archivo TEXT," +
-            "  FOREIGN KEY (Usuario) REFERENCES USUARIO(Username)" +
-            ");";
-
-        String sqlToken =
-            "CREATE TABLE IF NOT EXISTS TOKEN (" +
-            "  id        INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  Usuario   TEXT    NOT NULL," +
-            "  Token     TEXT," +
-            "  Caducidad TEXT," +
-            "  FOREIGN KEY (Usuario) REFERENCES USUARIO(Username)" +
-            ");";
-
         try (Connection conn = getConnection();
              Statement stmt  = conn.createStatement())
         {
-            stmt.execute(sqlUsuario);
-            stmt.execute(sqlArchivo);
-            stmt.execute(sqlToken);
+            String sqlScript = Files.readString(Path.of("servidor/database/database.sql"), StandardCharsets.UTF_8);
+            for (String sentencia : sqlScript.split(";"))
+            {
+                String limpia = sentencia.trim();
+                if (!limpia.isEmpty())
+                    stmt.execute(limpia);
+            }
             System.out.println("[ServerDb] Tablas verificadas/creadas correctamente.");
         }
-        catch (SQLException e)
+        catch (Exception e)
         {
             System.err.println("[ServerDb] Error al inicializar la base de datos: " + e.getMessage());
         }
@@ -84,6 +67,8 @@ public class ServerDb
                                            String publicKey, String privateKeyEnc,
                                            String salt)
     {
+        if(existeUsuario(username))
+            return false;
         String sql = "INSERT INTO USUARIO (Username, Password, Public_Key, Private_Key, Salt_de_Login)" +
                      " VALUES (?, ?, ?, ?, ?)";
         try (Connection conn = getConnection();
@@ -157,12 +142,12 @@ public class ServerDb
     }
 
     /**
-     * Devuelve los datos del usuario: {username, publicKey, privateKeyEnc, salt}.
+     * Devuelve los datos del usuario: {username, publicKey, privateKeyEnc}.
      * Usado en el login para devolver las claves al cliente.
      */
     public static String[] obtenerDatosUsuario(String username)
     {
-        String sql = "SELECT Username, Public_Key, Private_Key, Salt_de_Login FROM USUARIO WHERE Username = ?";
+        String sql = "SELECT Username, Public_Key, Private_Key FROM USUARIO WHERE Username = ?";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -174,8 +159,7 @@ public class ServerDb
                     return new String[]{
                         rs.getString("Username"),
                         rs.getString("Public_Key"),
-                        rs.getString("Private_Key"),
-                        rs.getString("Salt_de_Login")
+                        rs.getString("Private_Key")
                     };
                 }
             }
@@ -220,14 +204,15 @@ public class ServerDb
      */
     public static String guardarArchivo(String usuario, String nombre, String aesKey, String contenidoCifrado)
     {
-        String sql = "INSERT INTO ARCHIVO (Usuario, Nombre, AES_key, Ruta_Archivo) VALUES (?, ?, ?, ?)";
+        String sql = "INSERT INTO ARCHIVO (Usuario, Propietario, Nombre, AES_key, Ruta_Archivo) VALUES (?, ?, ?, ?, ?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS))
         {
             ps.setString(1, usuario);
-            ps.setString(2, nombre);
-            ps.setString(3, aesKey);
-            ps.setString(4, contenidoCifrado);
+            ps.setString(2, usuario);
+            ps.setString(3, nombre);
+            ps.setString(4, aesKey);
+            ps.setString(5, contenidoCifrado);
             ps.executeUpdate();
             try (ResultSet rs = ps.getGeneratedKeys())
             {
@@ -313,7 +298,7 @@ public class ServerDb
      */
     public static boolean esPropietario(String fileId, String usuario)
     {
-        String sql = "SELECT Usuario FROM ARCHIVO WHERE id = ?";
+        String sql = "SELECT Propietario FROM ARCHIVO WHERE id = ?";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -322,7 +307,7 @@ public class ServerDb
             {
                 if (rs.next())
                 {
-                    return usuario.equals(rs.getString("Usuario"));
+                    return usuario.equals(rs.getString("Propietario"));
                 }
             }
         }
@@ -336,7 +321,7 @@ public class ServerDb
     
     public static boolean compartirArchivo(String fileId, String targetUser, String aesKeyCifrada)
     {
-        String sqlSelect = "SELECT Nombre, Ruta_Archivo FROM ARCHIVO WHERE id = ?";
+        String sqlSelect = "SELECT Usuario, Nombre, Ruta_Archivo FROM ARCHIVO WHERE id = ?";
         try (Connection conn = getConnection();
              PreparedStatement psSelect = conn.prepareStatement(sqlSelect))
         {
@@ -348,6 +333,7 @@ public class ServerDb
                     System.err.println("[ServerDb] Archivo no encontrado para compartir: " + fileId);
                     return false;
                 }
+                String propietario      = rs.getString("Propietario");
                 String nombre           = rs.getString("Nombre");
                 String contenidoCifrado = rs.getString("Ruta_Archivo");
 
@@ -368,13 +354,14 @@ public class ServerDb
                 }
 
                 // Insertar nueva fila de acceso compartido
-                String sqlInsert = "INSERT INTO ARCHIVO (Usuario, Nombre, AES_key, Ruta_Archivo) VALUES (?, ?, ?, ?)";
+                String sqlInsert = "INSERT INTO ARCHIVO (Usuario, Propietario, Nombre, AES_key, Ruta_Archivo) VALUES (?, ?, ?, ?, ?)";
                 try (PreparedStatement psInsert = conn.prepareStatement(sqlInsert))
                 {
                     psInsert.setString(1, targetUser);
-                    psInsert.setString(2, nombre);
-                    psInsert.setString(3, aesKeyCifrada);
-                    psInsert.setString(4, contenidoCifrado);
+                    psInsert.setString(2, propietario);
+                    psInsert.setString(3, nombre);
+                    psInsert.setString(4, aesKeyCifrada);
+                    psInsert.setString(5, contenidoCifrado);
                     psInsert.executeUpdate();
                     return true;
                 }
