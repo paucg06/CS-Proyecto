@@ -27,10 +27,35 @@ public class RefreshTokenManager {
         }
     }
 
-    //Implementar cuando este la base de datos
     public static boolean CheckRefreshToken(String userId, byte[] tokenOpaco)
     {
-        return false;
+        try
+        {
+            if (userId == null || userId.isBlank() || tokenOpaco == null) return false;
+            byte[] tokenCodificado = HmacSha256(tokenOpaco, GetSECURITY());
+            String tokenHash = Base64.getEncoder().encodeToString(tokenCodificado);
+            return ServerDb.obtenerToken(userId, tokenHash) != null;
+        }
+        catch (Exception e)
+        {
+            System.err.println("Error al comprobar el refresh token. " + e);
+            return false;
+        }
+    }
+
+    public static void RevokeRefreshToken(String token64)
+    {
+        try
+        {
+            if (token64 == null || token64.isBlank()) return;
+            byte[] tokenOpaco = Base64.getDecoder().decode(token64);
+            byte[] tokenCodificado = HmacSha256(tokenOpaco, GetSECURITY());
+            ServerDb.eliminarToken(Base64.getEncoder().encodeToString(tokenCodificado));
+        }
+        catch (Exception e)
+        {
+            System.err.println("Error al revocar el refresh token. " + e);
+        }
     }
 
     private static byte[] HmacSha256(byte[] data, byte[] key) throws Exception //Genera el hash con el algoritmo HmacSha256
@@ -61,9 +86,9 @@ public class RefreshTokenManager {
         return SECRET;
     }
 
-    //Implementar cuando este la base de datos
     private static boolean SaveToken(String userId, byte[] tokenCodificado, long exp)
     {
-        return false;
+        String tokenHash = Base64.getEncoder().encodeToString(tokenCodificado);
+        return ServerDb.guardarToken(userId, tokenHash, exp);
     }
 }

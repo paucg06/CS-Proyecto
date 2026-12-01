@@ -54,6 +54,9 @@ public class ServerDb
                 if (!limpia.isEmpty())
                     stmt.execute(limpia);
             }
+            // Migracion segura si database.db ya existia sin estas columnas
+            try { stmt.execute("ALTER TABLE USUARIO ADD COLUMN IV TEXT"); } catch (SQLException ignored) {}
+            try { stmt.execute("ALTER TABLE ARCHIVO ADD COLUMN Propietario TEXT NOT NULL DEFAULT ''"); } catch (SQLException ignored) {}
             System.out.println("[ServerDb] Tablas verificadas/creadas correctamente.");
         }
         catch (Exception e)
@@ -67,10 +70,17 @@ public class ServerDb
                                            String publicKey, String privateKeyEnc,
                                            String salt)
     {
+        return registrarUsuario(username, passwordHash, publicKey, privateKeyEnc, salt, "");
+    }
+
+    public static boolean registrarUsuario(String username, String passwordHash,
+                                           String publicKey, String privateKeyEnc,
+                                           String salt, String iv)
+    {
         if(existeUsuario(username))
             return false;
-        String sql = "INSERT INTO USUARIO (Username, Password, Public_Key, Private_Key, Salt_de_Login)" +
-                     " VALUES (?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO USUARIO (Username, Password, Public_Key, Private_Key, Salt_de_Login, IV)" +
+                     " VALUES (?, ?, ?, ?, ?, ?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -79,6 +89,7 @@ public class ServerDb
             ps.setString(3, publicKey);
             ps.setString(4, privateKeyEnc);
             ps.setString(5, salt);
+            ps.setString(6, iv != null ? iv : "");
             ps.executeUpdate();
             return true;
         }
@@ -142,12 +153,12 @@ public class ServerDb
     }
 
     /**
-     * Devuelve los datos del usuario: {username, publicKey, privateKeyEnc}.
+     * Devuelve los datos del usuario: {username, publicKey, privateKeyEnc, salt, iv}.
      * Usado en el login para devolver las claves al cliente.
      */
     public static String[] obtenerDatosUsuario(String username)
     {
-        String sql = "SELECT Username, Public_Key, Private_Key FROM USUARIO WHERE Username = ?";
+        String sql = "SELECT Username, Public_Key, Private_Key, Salt_de_Login, IV FROM USUARIO WHERE Username = ?";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -159,7 +170,9 @@ public class ServerDb
                     return new String[]{
                         rs.getString("Username"),
                         rs.getString("Public_Key"),
-                        rs.getString("Private_Key")
+                        rs.getString("Private_Key"),
+                        rs.getString("Salt_de_Login"),
+                        rs.getString("IV") != null ? rs.getString("IV") : ""
                     };
                 }
             }
@@ -234,7 +247,7 @@ public class ServerDb
      */
     public static String[][] listarArchivos(String usuario)
     {
-        String sql = "SELECT id, Nombre, Usuario FROM ARCHIVO WHERE Usuario = ? ORDER BY id";
+        String sql = "SELECT id, Nombre, Propietario FROM ARCHIVO WHERE Usuario = ? ORDER BY id";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -247,7 +260,7 @@ public class ServerDb
                     lista.add(new String[]{
                         String.valueOf(rs.getLong("id")),
                         rs.getString("Nombre"),
-                        rs.getString("Usuario")
+                        rs.getString("Propietario")
                     });
                 }
                 return lista.toArray(new String[0][]);
@@ -265,7 +278,7 @@ public class ServerDb
      */
     public static String[] obtenerArchivo(String fileId, String usuario)
     {
-        String sql = "SELECT id, Nombre, Usuario, AES_key, Ruta_Archivo FROM ARCHIVO WHERE id = ? AND Usuario = ?";
+        String sql = "SELECT id, Nombre, Propietario, AES_key, Ruta_Archivo FROM ARCHIVO WHERE id = ? AND Usuario = ?";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -278,7 +291,7 @@ public class ServerDb
                     return new String[]{
                         String.valueOf(rs.getLong("id")),
                         rs.getString("Nombre"),
-                        rs.getString("Usuario"),
+                        rs.getString("Propietario"),
                         rs.getString("AES_key"),
                         rs.getString("Ruta_Archivo")
                     };
@@ -321,7 +334,7 @@ public class ServerDb
     
     public static boolean compartirArchivo(String fileId, String targetUser, String aesKeyCifrada)
     {
-        String sqlSelect = "SELECT Usuario, Nombre, Ruta_Archivo FROM ARCHIVO WHERE id = ?";
+        String sqlSelect = "SELECT Propietario, Nombre, Ruta_Archivo FROM ARCHIVO WHERE id = ?";
         try (Connection conn = getConnection();
              PreparedStatement psSelect = conn.prepareStatement(sqlSelect))
         {

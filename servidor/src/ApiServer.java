@@ -16,16 +16,12 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 
 public class ApiServer
 {
-    //Almacenamiento Temporal en Memoria + bloques en servidor/storage
+    //Carpeta de almacenamiento de bloques (64MB) y subidas en curso
     private static final Path STORAGE_DIR = Path.of("servidor", "storage");
-    private static final Map<String, JSONObject> usuarios = new ConcurrentHashMap<>();
-    private static final Map<String, JSONObject> archivos = new ConcurrentHashMap<>();
     private static final Map<String, JSONObject> uploadsActivos = new ConcurrentHashMap<>();
-    private static final AtomicInteger contadorArchivos = new AtomicInteger(1);
 
     public static void Iniciar(int puerto) throws IOException
     {
@@ -59,20 +55,29 @@ public class ApiServer
             responderError(ex, 400, "Faltan campos obligatorios");
             return;
         }
-        if(usuarios.containsKey(username))
+        if(ServerDb.existeUsuario(username))
         {
             responderError(ex, 409, "El usuario ya existe");
             return;
         }
 
-        // TODO: cambiar por ServerDb
-        usuarios.put(username, new JSONObject()
-                .put("username", username)
-                .put("authSecret", authSecret)
-                .put("publicKey", body.optString("publicKey", ""))
-                .put("privateKeyEnc", body.optString("privateKeyEnc", ""))
-                .put("salt", body.optString("salt", ""))
-                .put("iv", body.optString("iv", "")));
+        byte[][] reg = PasswordManager.Registro(authSecret.getBytes(StandardCharsets.UTF_8));
+        String saltB64 = Base64.getEncoder().encodeToString(reg[0]);
+        String hashB64 = Base64.getEncoder().encodeToString(reg[1]);
+
+        boolean guardado = ServerDb.registrarUsuario(
+                username,
+                hashB64,
+                body.optString("publicKey", ""),
+                body.optString("privateKeyEnc", ""),
+                saltB64,
+                body.optString("iv", ""));
+
+        if(!guardado)
+        {
+            responderError(ex, 500, "No se pudo registrar el usuario");
+            return;
+        }
 
         System.out.println("[REGISTER] Usuario creado: " + username);
         responderJson(ex, 201, new JSONObject().put("ok", true).put("mensaje", "Usuario registrado"));
@@ -98,9 +103,7 @@ public class ApiServer
             return;
         }
 
-        // TODO: cambiar por ServerDb + PasswordManager
-        JSONObject u = usuarios.get(username);
-        if(u == null || !u.getString("authSecret").equals(authSecret))
+        if(!PasswordManager.ComprobarPass(authSecret.getBytes(StandardCharsets.UTF_8), username))
         {
             SessionManager.registrarFallo(username);
             responderError(ex, 401, "Usuario o contrasena incorrectos");
@@ -109,19 +112,25 @@ public class ApiServer
 
         SessionManager.limpiarFallos(username);
 
+        String[] datos = ServerDb.obtenerDatosUsuario(username);
+        if(datos == null)
+        {
+            responderError(ex, 500, "Error al leer los datos del usuario");
+            return;
+        }
+
         String jwt = JWTManager.GenerateJWT(username, "USR");
-        // TODO: cambiar por RefreshTokenManager.GenerateRefreshToken(username) cuando este ServerDb
-        String refreshToken = SessionManager.crear(username);
+        String refreshToken = RefreshTokenManager.GenerateRefreshToken(username);
 
         System.out.println("[LOGIN] Sesion iniciada: " + username);
         responderJson(ex, 200, new JSONObject()
                 .put("ok", true)
                 .put("jwt", jwt)
                 .put("refreshToken", refreshToken)
-                .put("publicKey", u.getString("publicKey"))
-                .put("privateKeyEnc", u.getString("privateKeyEnc"))
-                .put("salt", u.getString("salt"))
-                .put("iv", u.getString("iv")));
+                .put("publicKey", datos[1])
+                .put("privateKeyEnc", datos[2])
+                .put("salt", datos[3])
+                .put("iv", datos[4]));
     }
 
     //Pedir Nuevo JWT de API Servidor (POST)
@@ -133,9 +142,15 @@ public class ApiServer
         String username = body.optString("username", "").trim();
         String refreshToken = body.optString("refreshToken", "");
 
-        // TODO: cambiar por RefreshTokenManager.CheckRefreshToken(...) cuando este ServerDb
-        String usuarioValido = SessionManager.validar(refreshToken);
-        if(usuarioValido == null || !usuarioValido.equals(username))
+        boolean valido = false;
+        try
+        {
+            byte[] tokenBytes = Base64.getDecoder().decode(refreshToken);
+            valido = RefreshTokenManager.CheckRefreshToken(username, tokenBytes);
+        }
+        catch (Exception ignored) {}
+
+        if(!valido)
         {
             responderError(ex, 401, "Refresh token invalido o caducado");
             return;
@@ -151,7 +166,7 @@ public class ApiServer
         JSONObject body = leerPostJson(ex);
         if(body == null) return;
 
-        SessionManager.cerrar(body.optString("refreshToken", null));
+        RefreshTokenManager.RevokeRefreshToken(body.optString("refreshToken", null));
         responderJson(ex, 200, new JSONObject().put("ok", true).put("mensaje", "Sesion cerrada"));
     }
 
@@ -170,8 +185,8 @@ public class ApiServer
         String path = ex.getRequestURI().getPath();
         String username = decUrl(path.substring("/api/users/".length()));
 
-        JSONObject u = usuarios.get(username);
-        if(u == null)
+        String publicKey = ServerDb.obtenerClavePublica(username);
+        if(publicKey == null)
         {
             responderError(ex, 404, "Usuario no encontrado");
             return;
@@ -179,8 +194,8 @@ public class ApiServer
 
         responderJson(ex, 200, new JSONObject()
                 .put("ok", true)
-                .put("username", u.getString("username"))
-                .put("publicKey", u.getString("publicKey")));
+                .put("username", username)
+                .put("publicKey", publicKey));
     }
 
     /* ARCHIVOS */
@@ -289,15 +304,12 @@ public class ApiServer
     private static void listarArchivos(HttpExchange ex, String usuario) throws IOException
     {
         JSONArray lista = new JSONArray();
-        for (JSONObject a : archivos.values())
+        for (String[] fila : ServerDb.listarArchivos(usuario))
         {
-            if(a.getJSONObject("claves").has(usuario))
-            {
-                lista.put(new JSONObject()
-                        .put("id", a.getString("id"))
-                        .put("fileName", a.getString("fileName"))
-                        .put("owner", a.getString("owner")));
-            }
+            lista.put(new JSONObject()
+                    .put("id", fila[0])
+                    .put("fileName", fila[1])
+                    .put("owner", fila[2]));
         }
         responderJson(ex, 200, new JSONObject().put("ok", true).put("files", lista));
     }
@@ -305,8 +317,7 @@ public class ApiServer
     //Compartir Archivo con Otro Usuario (POST)
     private static void compartirArchivo(HttpExchange ex, String usuario, String fileId) throws IOException
     {
-        JSONObject a = archivos.get(fileId);
-        if(a == null || !a.getString("owner").equals(usuario))
+        if(!ServerDb.esPropietario(fileId, usuario))
         {
             responderError(ex, 403, "Sin permiso");
             return;
@@ -315,16 +326,21 @@ public class ApiServer
         JSONObject body = leerPostJson(ex);
         if(body == null) return;
 
-        String targetUser = body.optString("targetUser", "");
+        String targetUser = body.optString("targetUser", "").trim();
         String aesKey = body.optString("aesKey", "");
 
-        if(targetUser.isEmpty() || aesKey.isEmpty() || !usuarios.containsKey(targetUser))
+        if(targetUser.isEmpty() || aesKey.isEmpty() || !ServerDb.existeUsuario(targetUser))
         {
             responderError(ex, 400, "Usuario destino no valido");
             return;
         }
 
-        a.getJSONObject("claves").put(targetUser, aesKey);
+        if(!ServerDb.compartirArchivo(fileId, targetUser, aesKey))
+        {
+            responderError(ex, 400, "No se pudo compartir el archivo");
+            return;
+        }
+
         System.out.println("[SHARE] " + usuario + " compartio archivo " + fileId + " con " + targetUser);
         responderJson(ex, 200, new JSONObject().put("ok", true).put("mensaje", "Archivo compartido"));
     }
@@ -423,66 +439,74 @@ public class ApiServer
             }
         }
 
-        String fileId = String.valueOf(contadorArchivos.getAndIncrement());
-        JSONObject archivo = new JSONObject()
-                .put("id", fileId)
-                .put("fileName", upload.getString("fileName"))
-                .put("owner", usuario)
+        //Guardar metadatos de bloques junto a los chunks para persistencia tras reinicio
+        JSONObject meta = new JSONObject()
                 .put("fileSize", upload.getLong("fileSize"))
                 .put("totalChunks", totalChunks)
                 .put("iv", upload.getString("iv"))
-                .put("storageDir", upload.getString("storageDir"))
-                .put("chunkIvs", upload.getJSONObject("chunkIvs"))
-                .put("claves", new JSONObject().put(usuario, upload.getString("aesKey")));
+                .put("chunkIvs", upload.getJSONObject("chunkIvs"));
+        Files.writeString(dir.resolve("meta.json"), meta.toString(), StandardCharsets.UTF_8);
 
-        archivos.put(fileId, archivo);
+        String fileId = ServerDb.guardarArchivo(
+                usuario,
+                upload.getString("fileName"),
+                upload.getString("aesKey"),
+                upload.getString("storageDir"));
+
+        if(fileId == null)
+        {
+            responderError(ex, 500, "No se pudo guardar el archivo en la base de datos");
+            return;
+        }
+
         uploadsActivos.remove(uploadId);
-
-        System.out.println("[UPLOAD-DONE] " + usuario + " completo " + archivo.getString("fileName") + " (fileId=" + fileId + ")");
+        System.out.println("[UPLOAD-DONE] " + usuario + " completo " + upload.getString("fileName") + " (fileId=" + fileId + ")");
         responderJson(ex, 201, new JSONObject().put("ok", true).put("fileId", fileId));
     }
 
     //Obtener metadatos del archivo (GET)
     private static void obtenerMetadatos(HttpExchange ex, String usuario, String fileId) throws IOException
     {
-        JSONObject a = archivos.get(fileId);
-        if(a == null || !a.getJSONObject("claves").has(usuario))
+        String[] a = ServerDb.obtenerArchivo(fileId, usuario);
+        if(a == null)
         {
             responderError(ex, 404, "Archivo no encontrado o sin permiso");
             return;
         }
 
+        JSONObject meta = leerMeta(a[4]);
         responderJson(ex, 200, new JSONObject()
                 .put("ok", true)
-                .put("fileId", a.getString("id"))
-                .put("fileName", a.getString("fileName"))
-                .put("owner", a.getString("owner"))
-                .put("fileSize", a.optLong("fileSize", 0))
-                .put("totalChunks", a.optInt("totalChunks", 0))
-                .put("iv", a.optString("iv", ""))
-                .put("aesKey", a.getJSONObject("claves").getString(usuario))
-                .put("chunkIvs", a.optJSONObject("chunkIvs") != null ? a.getJSONObject("chunkIvs") : new JSONObject()));
+                .put("fileId", a[0])
+                .put("fileName", a[1])
+                .put("owner", a[2])
+                .put("fileSize", meta.optLong("fileSize", 0))
+                .put("totalChunks", meta.optInt("totalChunks", 0))
+                .put("iv", meta.optString("iv", ""))
+                .put("aesKey", a[3])
+                .put("chunkIvs", meta.optJSONObject("chunkIvs") != null ? meta.getJSONObject("chunkIvs") : new JSONObject()));
     }
 
     //Descargar bloque de archivo (GET)
     private static void descargarChunk(HttpExchange ex, String usuario, String fileId, int chunkNumber) throws IOException
     {
-        JSONObject a = archivos.get(fileId);
-        if(a == null || !a.getJSONObject("claves").has(usuario))
+        String[] a = ServerDb.obtenerArchivo(fileId, usuario);
+        if(a == null)
         {
             responderError(ex, 404, "Archivo no encontrado o sin permiso");
             return;
         }
 
-        String storageDir = a.optString("storageDir", "");
+        String storageDir = a[4];
         Path chunkPath = Path.of(storageDir, "chunk_" + chunkNumber + ".enc");
-        if(storageDir.isEmpty() || chunkNumber < 0 || !Files.exists(chunkPath))
+        if(storageDir == null || storageDir.isEmpty() || chunkNumber < 0 || !Files.exists(chunkPath))
         {
             responderError(ex, 404, "Bloque no encontrado");
             return;
         }
 
-        JSONObject chunkIvs = a.optJSONObject("chunkIvs");
+        JSONObject meta = leerMeta(storageDir);
+        JSONObject chunkIvs = meta.optJSONObject("chunkIvs");
         if(chunkIvs != null && chunkIvs.has(String.valueOf(chunkNumber)))
         {
             ex.getResponseHeaders().set("X-Chunk-IV", chunkIvs.getString(String.valueOf(chunkNumber)));
@@ -501,33 +525,40 @@ public class ApiServer
     //Verificar estado de archivo (GET)
     private static void verificarEstado(HttpExchange ex, String usuario, String fileId) throws IOException
     {
-        JSONObject a = archivos.get(fileId);
-        if(a == null || !a.getJSONObject("claves").has(usuario))
+        String[] a = ServerDb.obtenerArchivo(fileId, usuario);
+        if(a == null)
         {
             responderError(ex, 404, "Archivo no encontrado o sin permiso");
             return;
         }
 
+        JSONObject meta = leerMeta(a[4]);
         responderJson(ex, 200, new JSONObject()
                 .put("ok", true)
                 .put("exists", true)
-                .put("fileId", a.getString("id"))
-                .put("fileSize", a.optLong("fileSize", 0))
-                .put("totalChunks", a.optInt("totalChunks", 0)));
+                .put("fileId", a[0])
+                .put("fileSize", meta.optLong("fileSize", 0))
+                .put("totalChunks", meta.optInt("totalChunks", 0)));
     }
 
     //Borrar Archivo (DELETE)
     private static void borrarArchivo(HttpExchange ex, String usuario, String fileId) throws IOException
     {
-        JSONObject a = archivos.get(fileId);
-        if(a == null || !a.getString("owner").equals(usuario))
+        String[] a = ServerDb.obtenerArchivo(fileId, usuario);
+        if(a == null || !ServerDb.esPropietario(fileId, usuario))
         {
             responderError(ex, 403, "No puedes borrar este archivo");
             return;
         }
 
-        String storageDir = a.optString("storageDir", "");
-        if(!storageDir.isEmpty())
+        String storageDir = a[4];
+        if(!ServerDb.borrarArchivo(fileId, usuario))
+        {
+            responderError(ex, 500, "No se pudo borrar el archivo");
+            return;
+        }
+
+        if(storageDir != null && !storageDir.isEmpty())
         {
             Path dir = Path.of(storageDir);
             if(Files.exists(dir))
@@ -540,7 +571,6 @@ public class ApiServer
             }
         }
 
-        archivos.remove(fileId);
         System.out.println("[DELETE] " + usuario + " borro archivo " + fileId);
         responderJson(ex, 200, new JSONObject().put("ok", true).put("mensaje", "Archivo eliminado"));
     }
@@ -580,6 +610,21 @@ public class ApiServer
         {
             responderError(ex, 400, "JSON invalido");
             return null;
+        }
+    }
+
+    private static JSONObject leerMeta(String storageDir)
+    {
+        try
+        {
+            if(storageDir == null || storageDir.isEmpty()) return new JSONObject();
+            Path metaPath = Path.of(storageDir, "meta.json");
+            if(!Files.exists(metaPath)) return new JSONObject();
+            return new JSONObject(Files.readString(metaPath, StandardCharsets.UTF_8));
+        }
+        catch (Exception e)
+        {
+            return new JSONObject();
         }
     }
 

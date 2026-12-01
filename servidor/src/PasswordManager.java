@@ -32,19 +32,12 @@ public class PasswordManager
     //Lee {salt, hash} del usuario solicitado. null si no existe o no tiene credenciales
     private static byte[][] GetUserData(String user)
     {
-        /*try
+        String[] datos = ServerDb.obtenerAuth(user);
+        if (datos == null || datos[0] == null || datos[1] == null)
         {
-            String[] datos = ServerDb.obtenerAuth(user);
-            if (datos == null)
-            {
-                return null;
-            }
-            return new byte[][]{Base64.getDecoder().decode(datos[0]), Base64.getDecoder().decode(datos[1])};
-        } catch (SQLException e)
-        {
-            throw new IllegalStateException("No se pudo leer el usuario de la base de datos.", e);
-        }*/
-       return null;
+            return null;
+        }
+        return new byte[][]{Base64.getDecoder().decode(datos[0]), Base64.getDecoder().decode(datos[1])};
     }
 
     private static synchronized byte[] GetPepper()//Lee la pimienta del entorno usando la clase EnvConfig
