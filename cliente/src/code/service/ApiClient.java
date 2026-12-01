@@ -6,14 +6,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.io.RandomAccessFile;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.security.MessageDigest;
-import java.util.HexFormat;
+
+import org.json.JSONObject;
 
 public class ApiClient
 {
@@ -21,10 +15,10 @@ public class ApiClient
     private static final HttpClient client = HttpClient.newHttpClient();
 
     //Tamanyo de bloque: 64MB
-    private static final int CHUNK_SIZE = 64 * 1024 * 1024;
+    public static final int CHUNK_SIZE = 64 * 1024 * 1024;
 
     //Token corto (10 min) funciona dentro de Authorization
-    private static String jwtToken = null; 
+    private static String jwtToken = null;
 
     //Token largo (7 dias) pide el nuevo JWT
     private static String refreshToken = null;
@@ -34,10 +28,10 @@ public class ApiClient
 
     /* GESTION DE TOKENS */
     public static String getJwtToken()
-    { 
-        return jwtToken; 
+    {
+        return jwtToken;
     }
-    
+
     public static String getRefreshToken()
     {
         return refreshToken;
@@ -53,23 +47,22 @@ public class ApiClient
     /* AUTENTICACION */
 
     //Crear un USUARIO (POST)
-    public static String Register(String username, String authSecret, String publicKey, String privateKeyEnc, String salt, String iv) //Crear usuario
+    public static String Register(String username, String authSecret, String publicKey, String privateKeyEnc, String salt, String iv)
     {
         try
         {
-            String json = "{"
-                + "\"username\":\"" + esc(username) + "\","
-                + "\"authSecret\":\"" + esc(authSecret) + "\","
-                + "\"publicKey\":\"" + esc(publicKey) + "\","
-                + "\"privateKeyEnc\":\"" + esc(privateKeyEnc) + "\","
-                + "\"salt\":\"" + esc(salt) + "\","
-                + "\"iv\":\"" + esc(iv) + "\""
-                + "}";
+            JSONObject json = new JSONObject()
+                .put("username", username)
+                .put("authSecret", authSecret)
+                .put("publicKey", publicKey)
+                .put("privateKeyEnc", privateKeyEnc)
+                .put("salt", salt)
+                .put("iv", iv);
 
             HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/auth/register"))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(json))
+                .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
                 .build();
 
             return enviar(req);
@@ -85,17 +78,16 @@ public class ApiClient
     {
         try
         {
-            String json = "{"
-                + "\"username\":\"" + esc(username) + "\","
-                + "\"authSecret\":\"" + esc(authSecret) + "\""
-                + "}";
+            JSONObject json = new JSONObject()
+                .put("username", username)
+                .put("authSecret", authSecret);
 
             HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/auth/login"))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(json))
+                .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
                 .build();
-            
+
             String respuesta = enviar(req);
 
             String jwt = extraerCampo(respuesta, "jwt");
@@ -121,16 +113,15 @@ public class ApiClient
     {
         try
         {
-            String json = "{"
-                + "\"username\":\"" + esc(currentUser) + "\","
-                + "\"refreshToken\":\"" + esc(refreshToken) + "\""
-                + "}";
-            
+            JSONObject json = new JSONObject()
+                .put("username", currentUser)
+                .put("refreshToken", refreshToken);
+
             HttpRequest req = HttpRequest.newBuilder()
-            .uri(URI.create(BASE_URL + "/auth/refresh"))
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(json))
-            .build();
+                .uri(URI.create(BASE_URL + "/auth/refresh"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
+                .build();
 
             String respuesta = enviar(req);
 
@@ -150,19 +141,18 @@ public class ApiClient
     }
 
     //Cerrar Sesion USUARIO (POST)
-    public static String Logout() //Comprobar credenciales
+    public static String Logout()
     {
         try
         {
-            String json = "{\"refreshToken\":\"" 
-                + esc(refreshToken) 
-                + "\"}";
+            JSONObject json = new JSONObject()
+                .put("refreshToken", refreshToken);
 
             HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/auth/logout"))
                 .header("Authorization", "Bearer " + jwtToken)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(json))
+                .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
                 .build();
 
             String respuesta = enviar(req);
@@ -198,7 +188,7 @@ public class ApiClient
 
     /* ARCHIVOS */
 
-    //Listar Archivos Usuario
+    //Listar Archivos Usuario (GET)
     public static String ListFiles()
     {
         try
@@ -217,25 +207,24 @@ public class ApiClient
         }
     }
 
-    //Subir Archivos Cifrado (POST)
+    //Iniciar subida de archivo por bloques (POST)
     public static String InitiateUpload(String fileName, long fileSize, String iv, String aesKey, int totalChunks)
     {
         try
         {
-            String json = "{"
-                + "\"fileName\":\"" + esc(fileName) + "\","
-                + "\"content\":\"" + fileSize + ","
-                + "\"iv\":\"" + esc(iv) + "\","
-                + "\"aesKey\":\"" + esc(aesKey) + "\","
-                + "\"totalChunks\":" + totalChunks
-                + "}";
+            JSONObject json = new JSONObject()
+                .put("fileName", fileName)
+                .put("fileSize", fileSize)
+                .put("iv", iv)
+                .put("aesKey", aesKey)
+                .put("totalChunks", totalChunks);
 
             HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(BASE_URL + "/files/upload"))
-                    .header("Authorization", "Bearer " + jwtToken)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(json))
-                    .build();
+                .uri(URI.create(BASE_URL + "/files/upload"))
+                .header("Authorization", "Bearer " + jwtToken)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
+                .build();
 
             return enviar(req);
         }
@@ -246,18 +235,18 @@ public class ApiClient
     }
 
     //Subir bloque de archivo (POST)
-    public static String UploadChunk(String uploadId, int chunkNumber, String iv, String chunk)
+    public static String UploadChunk(String uploadId, int chunkNumber, String iv, byte[] chunk)
     {
         try
         {
             HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(BASE_URL + "/files/upload/" + encUrl(uploadId) + "/chunk/" + chunkNumber))
-                    .header("Authorization", "Bearer " + jwtToken)
-                    .header("Content-Type", "application/octet-stream")
-                    .POST(HttpRequest.BodyPublishers.ofString(chunk))
-                    .build();
+                .uri(URI.create(BASE_URL + "/files/upload/" + encUrl(uploadId) + "/chunk/" + chunkNumber))
+                .header("Authorization", "Bearer " + jwtToken)
+                .header("Content-Type", "application/octet-stream")
+                .header("X-Chunk-IV", iv != null ? iv : "")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(chunk))
+                .build();
 
-            //Falta pasar el iv para descodificar el Chunk
             return enviar(req);
         }
         catch (Exception e)
@@ -266,17 +255,17 @@ public class ApiClient
         }
     }
 
-    // Finalizar transferencia de archivo (POST)
+    //Finalizar transferencia de archivo (POST)
     public static String CompleteUpload(String uploadId)
     {
         try
         {
             HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(BASE_URL + "/files/upload/" + encUrl(uploadId) + "/complete"))
-                    .header("Authorization", "Bearer " + jwtToken)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString("{}"))
-                    .build();
+                .uri(URI.create(BASE_URL + "/files/upload/" + encUrl(uploadId) + "/complete"))
+                .header("Authorization", "Bearer " + jwtToken)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(new JSONObject().toString()))
+                .build();
 
             return enviar(req);
         }
@@ -285,7 +274,6 @@ public class ApiClient
             throw new RuntimeException("Error en CompleteUpload: " + e.getMessage(), e);
         }
     }
-
 
     //Obtener metadatos del archivo (GET)
     public static String GetFileMetadata(String fileId)
@@ -307,7 +295,7 @@ public class ApiClient
     }
 
     //Descargar bloque de archivo (GET)
-    public static String GetFileMetadata(String fileId, int chunkNumber)
+    public static byte[] DownloadChunk(String fileId, int chunkNumber)
     {
         try
         {
@@ -317,18 +305,18 @@ public class ApiClient
                 .GET()
                 .build();
 
-                HttpResponse<String> res = client.send(req, BodyHandlers.ofString());
+            HttpResponse<byte[]> res = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
 
-                if(res.statusCode() < 200 || res.statusCode() >= 300)
-                {
-                    throw new RuntimeException("Error HTTP " + res.statusCode() + ": " + new String(res.body(), StandardCharsets.UTF_8));
-                }
+            if(res.statusCode() < 200 || res.statusCode() >= 300)
+            {
+                throw new RuntimeException("Error HTTP " + res.statusCode() + ": " + new String(res.body(), StandardCharsets.UTF_8));
+            }
 
-                return res.body();
+            return res.body();
         }
         catch (Exception e)
         {
-            throw new RuntimeException("Error en GetFileMetadata: " + e.getMessage(), e);
+            throw new RuntimeException("Error en DownloadChunk: " + e.getMessage(), e);
         }
     }
 
@@ -356,17 +344,16 @@ public class ApiClient
     {
         try
         {
-            String json = "{"
-                    + "\"targetUser\":\"" + esc(targetUser) + "\","
-                    + "\"aesKey\":\"" + esc(aesKey) + "\""
-                    + "}";
+            JSONObject json = new JSONObject()
+                .put("targetUser", targetUser)
+                .put("aesKey", aesKey);
 
             HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(BASE_URL + "/files/" + encUrl(fileId) + "/share"))
-                    .header("Authorization", "Bearer " + jwtToken)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(json))
-                    .build();
+                .uri(URI.create(BASE_URL + "/files/" + encUrl(fileId) + "/share"))
+                .header("Authorization", "Bearer " + jwtToken)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
+                .build();
 
             return enviar(req);
         }
@@ -377,7 +364,7 @@ public class ApiClient
     }
 
     //Borrar Archivo (DELETE)
-    public static String DeleteFile(String fileId) //Borrar archivo
+    public static String DeleteFile(String fileId)
     {
         try
         {
@@ -416,30 +403,16 @@ public class ApiClient
         return URLEncoder.encode(valor, StandardCharsets.UTF_8);
     }
 
-    private static String esc(String s)
-    {
-        if (s == null) return "";
-
-        return s.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r");
-    }
-
     public static String extraerCampo(String json, String clave)
     {
-        if (json == null) return null;
-
-        String patron = "\"" + clave + "\":\"";
-        int inicio = json.indexOf(patron);
-
-        if (inicio == -1) return null;
-
-        inicio += patron.length();
-        int fin = json.indexOf("\"", inicio);
-
-        if (fin == -1) return null;
-
-        return json.substring(inicio, fin);
+        try
+        {
+            JSONObject obj = new JSONObject(json);
+            return obj.has(clave) ? obj.optString(clave, null) : null;
+        }
+        catch (Exception e)
+        {
+            return null;
+        }
     }
 }
