@@ -8,7 +8,8 @@ echo ========================================================
 echo.
 echo [1/2] Compilando servidor y librerias...
 
-javac -encoding UTF-8 -cp "servidor\lib\*" servidor\src\*.java
+if not exist servidor\bin mkdir servidor\bin
+javac -encoding UTF-8 -cp "servidor\lib\*" -d servidor\bin servidor\src\*.java
 
 if errorlevel 1 (
     echo.
@@ -26,7 +27,7 @@ echo [2/2] Iniciando servidor en http://localhost:8080 ...
 echo Presiona Ctrl+C en esta consola para detener el servidor.
 echo.
 
-java -cp "servidor\src;servidor\lib\*" Main
+java -cp "servidor\bin;servidor\lib\*" Main
 
 if errorlevel 1 (
     echo.
