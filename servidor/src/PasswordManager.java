@@ -58,9 +58,10 @@ public class PasswordManager
     }
 
     //Comprueba al arrancar que la pimienta existe (falla pronto en vez de en el primer login)
-    public static void ComprobarConfiguracion()
+    public static void ComprobarConfiguracion() throws Exception
     {
-        GetPepper();
+        if(GetPepper() == null)
+            throw new Exception("No se ha podido leer la pimienta del entorno");
     }
 
     public static byte[][] Registro(byte[] password) //Devuelve un salt aleatorio generado y la contrasenya pasada por un hash+salt+pepper

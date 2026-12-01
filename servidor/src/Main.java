@@ -4,7 +4,10 @@ public class Main
     {
         try
         {
+            ServerDb.inicializar();
             ApiServer.Iniciar(8080);
+            PasswordManager.ComprobarConfiguracion();
+            ServerDb.limpiarTokensCaducados();
         }
         catch (Exception e)
         {
