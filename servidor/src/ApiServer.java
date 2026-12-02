@@ -1,8 +1,3 @@
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
-import org.json.JSONArray;
-import org.json.JSONObject;
-
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -16,6 +11,12 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 
 public class ApiServer
 {
@@ -70,8 +71,7 @@ public class ApiServer
                 hashB64,
                 body.optString("publicKey", ""),
                 body.optString("privateKeyEnc", ""),
-                saltB64,
-                body.optString("iv", ""));
+                saltB64);
 
         if(!guardado)
         {
@@ -128,9 +128,7 @@ public class ApiServer
                 .put("jwt", jwt)
                 .put("refreshToken", refreshToken)
                 .put("publicKey", datos[1])
-                .put("privateKeyEnc", datos[2])
-                .put("salt", datos[3])
-                .put("iv", datos[4]));
+                .put("privateKeyEnc", datos[2]));
     }
 
     //Pedir Nuevo JWT de API Servidor (POST)

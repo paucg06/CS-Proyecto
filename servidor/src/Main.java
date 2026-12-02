@@ -5,13 +5,20 @@ public class Main
         try
         {
             ServerDb.inicializar();
-            PasswordManager.ComprobarConfiguracion();
             ServerDb.limpiarTokensCaducados();
+            ComprobarConfig();
             ApiServer.Iniciar(8080);
         }
         catch (Exception e)
         {
             e.printStackTrace();
         }
+    }
+
+    private static void ComprobarConfig() throws Exception
+    {
+        PasswordManager.ComprobarConfiguracion();
+        JWTManager.ComprobarConfiguracion();
+        RefreshTokenManager.ComprobarConfiguracion();
     }
 }

@@ -64,6 +64,13 @@ public class JWTManager {
         return claims != null;
     }
 
+    //Comprueba al arrancar que la clave secreta existe (falla pronto en vez de en el primer login)
+    public static void ComprobarConfiguracion() throws Exception
+    {
+        if(GetSECURITY() == null)
+            throw new Exception("No se ha podido leer la clave secreta del entorno");
+    }
+
     private static Claims GetClaims(String token) {
         try {
             if (token == null || token.isBlank()) return null;

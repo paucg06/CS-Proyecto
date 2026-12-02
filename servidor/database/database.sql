@@ -4,8 +4,7 @@ CREATE TABLE IF NOT EXISTS USUARIO (
     Password TEXT NOT NULL,
     Public_Key TEXT,
     Private_Key TEXT,
-    Salt_de_Login TEXT,
-    IV TEXT
+    Salt_de_Login TEXT
 );
 
 CREATE TABLE IF NOT EXISTS ARCHIVO (

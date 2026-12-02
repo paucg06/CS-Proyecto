@@ -45,7 +45,7 @@ public class StreamManagerClient
     }
     public static void UpChunk(byte[] chunk, byte[] clave, String jwt)
     {
-        byte[] iv = RandKeyGenerator.GenKey(12);
+        byte[] iv = cypher.RandKeyGenerator.GenKey(12);
         byte[] codedChunk = AES.Encode(chunk, clave, iv);
         //TODO: Enviar al servidor
     }

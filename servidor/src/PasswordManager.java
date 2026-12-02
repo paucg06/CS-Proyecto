@@ -71,7 +71,7 @@ public class PasswordManager
         if (userData == null)
         {
             //Usuario inexistente: se hace el mismo calculo para no delatarlo por el tiempo de respuesta
-            byte fake[] = CodePass(password, new byte[32], GetPepper());
+            byte fake[] = SaltPublica(user).getBytes(StandardCharsets.UTF_8);
             MessageDigest.isEqual(fake, fake);
             return false;
         }

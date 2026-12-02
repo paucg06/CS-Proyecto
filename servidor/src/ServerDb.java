@@ -54,9 +54,6 @@ public class ServerDb
                 if (!limpia.isEmpty())
                     stmt.execute(limpia);
             }
-            // Migracion segura si database.db ya existia sin estas columnas
-            try { stmt.execute("ALTER TABLE USUARIO ADD COLUMN IV TEXT"); } catch (SQLException ignored) {}
-            try { stmt.execute("ALTER TABLE ARCHIVO ADD COLUMN Propietario TEXT NOT NULL DEFAULT ''"); } catch (SQLException ignored) {}
             System.out.println("[ServerDb] Tablas verificadas/creadas correctamente.");
         }
         catch (Exception e)
@@ -70,17 +67,10 @@ public class ServerDb
                                            String publicKey, String privateKeyEnc,
                                            String salt)
     {
-        return registrarUsuario(username, passwordHash, publicKey, privateKeyEnc, salt, "");
-    }
-
-    public static boolean registrarUsuario(String username, String passwordHash,
-                                           String publicKey, String privateKeyEnc,
-                                           String salt, String iv)
-    {
         if(existeUsuario(username))
             return false;
-        String sql = "INSERT INTO USUARIO (Username, Password, Public_Key, Private_Key, Salt_de_Login, IV)" +
-                     " VALUES (?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO USUARIO (Username, Password, Public_Key, Private_Key, Salt_de_Login)" +
+                     " VALUES (?, ?, ?, ?, ?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -89,7 +79,6 @@ public class ServerDb
             ps.setString(3, publicKey);
             ps.setString(4, privateKeyEnc);
             ps.setString(5, salt);
-            ps.setString(6, iv != null ? iv : "");
             ps.executeUpdate();
             return true;
         }
@@ -153,12 +142,12 @@ public class ServerDb
     }
 
     /**
-     * Devuelve los datos del usuario: {username, publicKey, privateKeyEnc, salt, iv}.
+     * Devuelve los datos del usuario: {username, publicKey, privateKeyEnc}.
      * Usado en el login para devolver las claves al cliente.
      */
     public static String[] obtenerDatosUsuario(String username)
     {
-        String sql = "SELECT Username, Public_Key, Private_Key, Salt_de_Login, IV FROM USUARIO WHERE Username = ?";
+        String sql = "SELECT Username, Public_Key, Private_Key FROM USUARIO WHERE Username = ?";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -170,9 +159,7 @@ public class ServerDb
                     return new String[]{
                         rs.getString("Username"),
                         rs.getString("Public_Key"),
-                        rs.getString("Private_Key"),
-                        rs.getString("Salt_de_Login"),
-                        rs.getString("IV") != null ? rs.getString("IV") : ""
+                        rs.getString("Private_Key")
                     };
                 }
             }
@@ -446,6 +433,7 @@ public class ServerDb
 
     public static String obtenerToken(String usuario, String token)
     {
+        boolean caducado = false;
         String sql = "SELECT Token, Caducidad FROM TOKEN WHERE Usuario = ? AND Token = ?";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
@@ -464,7 +452,7 @@ public class ServerDb
                     else
                     {
                         // Token caducado, se elimina
-                        eliminarToken(token);
+                        caducado = true;
                     }
                 }
             }
@@ -473,6 +461,8 @@ public class ServerDb
         {
             System.err.println("[ServerDb] Error al obtener token: " + e.getMessage());
         }
+        if (caducado)
+            eliminarToken(token);
         return null;
     }
 

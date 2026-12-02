@@ -1,5 +1,6 @@
 import java.time.Instant;
 import java.util.Base64;
+
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -56,6 +57,13 @@ public class RefreshTokenManager {
         {
             System.err.println("Error al revocar el refresh token. " + e);
         }
+    }
+
+    //Comprueba al arrancar que la clave secreta existe (falla pronto en vez de en el primer login)
+    public static void ComprobarConfiguracion() throws Exception
+    {
+        if(GetSECURITY() == null)
+            throw new Exception("No se ha podido leer la clave secreta del entorno");
     }
 
     private static byte[] HmacSha256(byte[] data, byte[] key) throws Exception //Genera el hash con el algoritmo HmacSha256
