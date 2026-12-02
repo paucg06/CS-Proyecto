@@ -1,10 +1,8 @@
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.Map;
@@ -20,8 +18,7 @@ import com.sun.net.httpserver.HttpServer;
 
 public class ApiServer
 {
-    //Carpeta de almacenamiento de bloques (64MB) y subidas en curso
-    private static final Path STORAGE_DIR = Path.of("servidor", "storage");
+    //Subidas en curso
     private static final Map<String, JSONObject> uploadsActivos = new ConcurrentHashMap<>();
 
     public static void Iniciar(int puerto) throws IOException
@@ -343,7 +340,7 @@ public class ApiServer
         responderJson(ex, 200, new JSONObject().put("ok", true).put("mensaje", "Archivo compartido"));
     }
 
-    /* TRANSFERENCIA POR BLOQUES (64MB) */
+    /* TRANSFERENCIA POR BLOQUES */
 
     //Iniciar subida de archivo por bloques (POST)
     private static void iniciarSubida(HttpExchange ex, String usuario) throws IOException
@@ -353,7 +350,6 @@ public class ApiServer
 
         String fileName = body.optString("fileName", "").trim();
         long fileSize = body.optLong("fileSize", -1);
-        String iv = body.optString("iv", "");
         String aesKey = body.optString("aesKey", "");
         int totalChunks = body.optInt("totalChunks", 0);
 
@@ -364,19 +360,22 @@ public class ApiServer
         }
 
         String uploadId = UUID.randomUUID().toString();
-        Path uploadDir = STORAGE_DIR.resolve(uploadId);
-        Files.createDirectories(uploadDir);
+        Path rutaArchivo = StreamManagerServer.ReciveStart(uploadId);
+        if(rutaArchivo == null)
+        {
+            responderError(ex, 500, "No se pudo iniciar la subida");
+            return;
+        }
 
         JSONObject upload = new JSONObject()
                 .put("uploadId", uploadId)
                 .put("owner", usuario)
                 .put("fileName", fileName)
                 .put("fileSize", fileSize)
-                .put("iv", iv)
                 .put("aesKey", aesKey)
                 .put("totalChunks", totalChunks)
-                .put("storageDir", uploadDir.toString())
-                .put("chunkIvs", new JSONObject());
+                .put("storagePath", rutaArchivo.toString())
+                .put("expectedChunk", 0);
 
         uploadsActivos.put(uploadId, upload);
         System.out.println("[UPLOAD-INIT] " + usuario + " inicio " + fileName + " (" + totalChunks + " bloques, uploadId=" + uploadId + ")");
@@ -394,25 +393,20 @@ public class ApiServer
         }
 
         int totalChunks = upload.getInt("totalChunks");
-        if(chunkNumber < 0 || chunkNumber >= totalChunks)
+        int expectedChunk = upload.getInt("expectedChunk");
+        if(chunkNumber < 0 || chunkNumber >= totalChunks || chunkNumber != expectedChunk)
         {
-            responderError(ex, 400, "Numero de bloque invalido");
+            responderError(ex, 400, "Numero de bloque invalido o fuera de orden");
             return;
         }
 
-        Path chunkPath = Path.of(upload.getString("storageDir"), "chunk_" + chunkNumber + ".enc");
-        try (InputStream in = ex.getRequestBody();
-             OutputStream out = Files.newOutputStream(chunkPath))
+        if(!StreamManagerServer.ReciveChunk(uploadId, ex.getRequestBody()))
         {
-            in.transferTo(out);
+            responderError(ex, 500, "Error al guardar el bloque");
+            return;
         }
 
-        String chunkIv = ex.getRequestHeaders().getFirst("X-Chunk-IV");
-        if(chunkIv != null)
-        {
-            upload.getJSONObject("chunkIvs").put(String.valueOf(chunkNumber), chunkIv);
-        }
-
+        upload.put("expectedChunk", chunkNumber + 1);
         responderJson(ex, 200, new JSONObject().put("ok", true).put("chunkNumber", chunkNumber));
     }
 
@@ -427,32 +421,28 @@ public class ApiServer
         }
 
         int totalChunks = upload.getInt("totalChunks");
-        Path dir = Path.of(upload.getString("storageDir"));
-        for (int i = 0; i < totalChunks; i++)
+        if(upload.getInt("expectedChunk") != totalChunks)
         {
-            if(!Files.exists(dir.resolve("chunk_" + i + ".enc")))
-            {
-                responderError(ex, 400, "Falta el bloque " + i);
-                return;
-            }
+            responderError(ex, 400, "Faltan bloques por subir");
+            return;
         }
 
-        //Guardar metadatos de bloques junto a los chunks para persistencia tras reinicio
-        JSONObject meta = new JSONObject()
-                .put("fileSize", upload.getLong("fileSize"))
-                .put("totalChunks", totalChunks)
-                .put("iv", upload.getString("iv"))
-                .put("chunkIvs", upload.getJSONObject("chunkIvs"));
-        Files.writeString(dir.resolve("meta.json"), meta.toString(), StandardCharsets.UTF_8);
+        if(!StreamManagerServer.ReciveEnd(uploadId))
+        {
+            responderError(ex, 500, "No se pudo finalizar el archivo");
+            return;
+        }
 
         String fileId = ServerDb.guardarArchivo(
                 usuario,
                 upload.getString("fileName"),
                 upload.getString("aesKey"),
-                upload.getString("storageDir"));
+                upload.getString("storagePath"));
 
         if(fileId == null)
         {
+            StreamManagerServer.AbortarSubida(uploadId);
+            uploadsActivos.remove(uploadId);
             responderError(ex, 500, "No se pudo guardar el archivo en la base de datos");
             return;
         }
@@ -472,17 +462,21 @@ public class ApiServer
             return;
         }
 
-        JSONObject meta = leerMeta(a[4]);
+        StreamManagerServer.FileMeta meta = StreamManagerServer.SendStart(Path.of(a[4]));
+        if(meta == null)
+        {
+            responderError(ex, 404, "Archivo no encontrado en almacenamiento");
+            return;
+        }
+
         responderJson(ex, 200, new JSONObject()
                 .put("ok", true)
                 .put("fileId", a[0])
                 .put("fileName", a[1])
                 .put("owner", a[2])
-                .put("fileSize", meta.optLong("fileSize", 0))
-                .put("totalChunks", meta.optInt("totalChunks", 0))
-                .put("iv", meta.optString("iv", ""))
-                .put("aesKey", a[3])
-                .put("chunkIvs", meta.optJSONObject("chunkIvs") != null ? meta.getJSONObject("chunkIvs") : new JSONObject()));
+                .put("fileSize", meta.plainFileSize())
+                .put("totalChunks", meta.totalChunks())
+                .put("aesKey", a[3]));
     }
 
     //Descargar bloque de archivo (GET)
@@ -495,28 +489,19 @@ public class ApiServer
             return;
         }
 
-        String storageDir = a[4];
-        Path chunkPath = Path.of(storageDir, "chunk_" + chunkNumber + ".enc");
-        if(storageDir == null || storageDir.isEmpty() || chunkNumber < 0 || !Files.exists(chunkPath))
+        Path archivoEnc = Path.of(a[4]);
+        long size = StreamManagerServer.GetChunkSize(archivoEnc, chunkNumber);
+        if(size <= 0)
         {
             responderError(ex, 404, "Bloque no encontrado");
             return;
         }
 
-        JSONObject meta = leerMeta(storageDir);
-        JSONObject chunkIvs = meta.optJSONObject("chunkIvs");
-        if(chunkIvs != null && chunkIvs.has(String.valueOf(chunkNumber)))
-        {
-            ex.getResponseHeaders().set("X-Chunk-IV", chunkIvs.getString(String.valueOf(chunkNumber)));
-        }
-
-        long size = Files.size(chunkPath);
         ex.getResponseHeaders().set("Content-Type", "application/octet-stream");
         ex.sendResponseHeaders(200, size);
-        try (InputStream in = Files.newInputStream(chunkPath);
-             OutputStream os = ex.getResponseBody())
+        try (OutputStream os = ex.getResponseBody())
         {
-            in.transferTo(os);
+            StreamManagerServer.SendChunk(archivoEnc, chunkNumber, os);
         }
     }
 
@@ -530,13 +515,19 @@ public class ApiServer
             return;
         }
 
-        JSONObject meta = leerMeta(a[4]);
+        StreamManagerServer.FileMeta meta = StreamManagerServer.SendEnd(Path.of(a[4]));
+        if(meta == null)
+        {
+            responderError(ex, 404, "Archivo no disponible");
+            return;
+        }
+
         responderJson(ex, 200, new JSONObject()
                 .put("ok", true)
                 .put("exists", true)
                 .put("fileId", a[0])
-                .put("fileSize", meta.optLong("fileSize", 0))
-                .put("totalChunks", meta.optInt("totalChunks", 0)));
+                .put("fileSize", meta.plainFileSize())
+                .put("totalChunks", meta.totalChunks()));
     }
 
     //Borrar Archivo (DELETE)
@@ -549,25 +540,14 @@ public class ApiServer
             return;
         }
 
-        String storageDir = a[4];
+        String rutaArchivo = a[4];
         if(!ServerDb.borrarArchivo(fileId, usuario))
         {
             responderError(ex, 500, "No se pudo borrar el archivo");
             return;
         }
 
-        if(storageDir != null && !storageDir.isEmpty())
-        {
-            Path dir = Path.of(storageDir);
-            if(Files.exists(dir))
-            {
-                try (var stream = Files.list(dir))
-                {
-                    for (Path p : stream.toList()) Files.deleteIfExists(p);
-                }
-                Files.deleteIfExists(dir);
-            }
-        }
+        StreamManagerServer.BorrarArchivo(rutaArchivo);
 
         System.out.println("[DELETE] " + usuario + " borro archivo " + fileId);
         responderJson(ex, 200, new JSONObject().put("ok", true).put("mensaje", "Archivo eliminado"));
@@ -608,21 +588,6 @@ public class ApiServer
         {
             responderError(ex, 400, "JSON invalido");
             return null;
-        }
-    }
-
-    private static JSONObject leerMeta(String storageDir)
-    {
-        try
-        {
-            if(storageDir == null || storageDir.isEmpty()) return new JSONObject();
-            Path metaPath = Path.of(storageDir, "meta.json");
-            if(!Files.exists(metaPath)) return new JSONObject();
-            return new JSONObject(Files.readString(metaPath, StandardCharsets.UTF_8));
-        }
-        catch (Exception e)
-        {
-            return new JSONObject();
         }
     }
 

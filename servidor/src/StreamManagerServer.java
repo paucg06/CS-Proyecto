@@ -2,126 +2,215 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
-
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class StreamManagerServer
 {
-    static String jwtTemp;
-    private static final int chunkSize = 64; //En MB
+    public static final int CHUNK_SIZE = 64; //En MB
+    public static final int PLAIN_CHUNK_BYTES = CHUNK_SIZE * 1024 * 1024; // 64 MB en claro
+    public static final int OVERHEAD_PER_CHUNK = 12 + 16;         // 12B IV + 16B Tag GCM
+    public static final int ENCRYPTED_CHUNK_BYTES = PLAIN_CHUNK_BYTES + OVERHEAD_PER_CHUNK;
 
-    private static OutputStream outputStream;
-    private static InputStream inputStream;
+    private static final int BUFFER_SIZE = 1024 * 1024; // 1 MB de buffer para no saturar RAM
+    private static final Path STORAGE_PATH = Paths.get("servidor", "storage");
 
-    private static Path rutaEscritura;
+    private static final Map<String, OutputStream> streamsActivos = new ConcurrentHashMap<>();
 
-    private static Path storagePath = Paths.get("servidor", "storage");
-    //Recibe la ubicacion del archivo, el nombre con el que guardarlo y la clave aes para cifrarlo
-    public static void Send(String path, String nombreArchivo, byte[] claveAES)
+    public record FileMeta(int totalChunks, long plainFileSize) {}
+
+    /* SUBIDA (Inicio -> Chunk -> Final)  ------------------------------------------------------------------------------------*/
+
+    // Inicia la subida creando servidor/storage/<uploadId>.enc y abriendo su OutputStream
+    public static Path ReciveStart(String uploadId)
     {
-        double size = GetSize(path);
-        int chunkCount = (int) Math.ceil(size / chunkSize);
-        SendStart();
-        for(int i = 0; i < chunkCount; i++)
-        {
-            SendChunk(GetSplitedChunk(path, i, chunkSize), claveAES, jwtTemp);
-        }
-        SendEnd();
-    }
+        if (!esIdValido(uploadId))
+            return null;
 
-    public static void Recive(String path, int idArchivo)
-    {
-        
-    }
-
-    public static void SendStart()
-    {
-
-    }
-    public static void SendChunk(byte[] chunk, byte[] clave, String jwt)
-    {
-        //TODO: Enviar al cliente
-    }
-    public static void SendEnd()
-    {
-
-    }
-
-    public static boolean ReciveStart(Path rutaDestino)
-    {
         try
         {
-            if (outputStream != null)
-                throw new Exception("Hay un outputStream abierto");
+            if (streamsActivos.containsKey(uploadId))
+                throw new IllegalStateException("Ya existe un stream abierto para: " + uploadId);
 
-            // Asegura que los directorios padre existan
-            if (rutaDestino.getParent() != null)
-                Files.createDirectories(rutaDestino.getParent());
+            Files.createDirectories(STORAGE_PATH);
+            Path rutaDestino = STORAGE_PATH.resolve(uploadId + ".enc");
 
-            rutaEscritura = rutaDestino;
-            outputStream = new BufferedOutputStream(
-                    Files.newOutputStream(rutaDestino, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)
+            OutputStream out = new BufferedOutputStream(
+                Files.newOutputStream(rutaDestino, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)
             );
-            return true;
-        } catch(Exception e)
+            streamsActivos.put(uploadId, out);
+            return rutaDestino;
+        }
+        catch (Exception e)
         {
-            System.err.println("Error al iniciar la bajada del archivo. " + e);
+            System.err.println("[StreamManagerServer] Error en ReciveStart: " + e.getMessage());
+            return null;
+        }
+    }
+
+    // Escribe el chunk recibido (con su IV concatenado delante) en el archivo único
+    public static boolean ReciveChunk(String uploadId, InputStream data)
+    {
+        OutputStream out = streamsActivos.get(uploadId);
+        if (out == null || data == null)
+            return false;
+
+        try
+        {
+            synchronized (out)
+            {
+                data.transferTo(out);
+            }
+            return true;
+        }
+        catch (IOException e)
+        {
+            System.err.println("[StreamManagerServer] Error en ReciveChunk: " + e.getMessage());
             return false;
         }
     }
-    public static boolean ReciveChunk(byte[] chunk)
+
+    // Vuelca y cierra el OutputStream al finalizar la subida
+    public static boolean ReciveEnd(String uploadId)
+    {
+        OutputStream out = streamsActivos.remove(uploadId);
+        if (out == null)
+            return false;
+
+        try (out)
+        {
+            out.flush();
+            return true;
+        }
+        catch (IOException e)
+        {
+            System.err.println("[StreamManagerServer] Error en ReciveEnd: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // Limpia el stream y el archivo parcial si una subida se cancela o falla
+    public static void AbortarSubida(String uploadId)
+    {
+        ReciveEnd(uploadId);
+        if (esIdValido(uploadId))
+        {
+            BorrarArchivo(STORAGE_PATH.resolve(uploadId + ".enc").toString());
+        }
+    }
+
+    /* BAJADA (Inicio -> Chunk -> Final) -------------------------------------------------------------------------------------*/
+
+    // Fase 1 (Inicio): valida el archivo en storage y devuelve totalChunks y tamaño en claro
+    public static FileMeta SendStart(Path archivoEnc)
     {
         try
         {
-            if (outputStream == null)
-                throw new IllegalStateException("No existe outputStream abierto.");
-            
-            if (chunk != null && chunk.length > 0)
-                outputStream.write(chunk);
-            return true;
-        } catch (Exception e)
+            if (archivoEnc == null || !Files.exists(archivoEnc))
+                return null;
+
+            long encSize = Files.size(archivoEnc);
+            if (encSize <= 0)
+                return new FileMeta(0, 0);
+
+            int totalChunks = (int) Math.ceil((double) encSize / ENCRYPTED_CHUNK_BYTES);
+            long plainSize = Math.max(0, encSize - ((long) totalChunks * OVERHEAD_PER_CHUNK));
+            return new FileMeta(totalChunks, plainSize);
+        }
+        catch (IOException e)
         {
-            System.err.println("Error al bajar un chunk del archivo. " + e);
-            return false;
+            System.err.println("[StreamManagerServer] Error en SendStart: " + e.getMessage());
+            return null;
         }
     }
-    public static boolean ReciveEnd()
-    {
-        
-        try {
-            if (outputStream == null)
-                throw new Exception("No existe outputStream abierto");
-            outputStream.flush(); // Fuerza el volcado de cualquier byte que quede en el buffer
-            outputStream.close(); // Libera el archivo en el sistema operativo
-        } catch(Exception e)
-        {
-            System.err.println("Error al finalizar la bajada del archivo. " + e);
-            return false;
-        } finally
-        {
-            outputStream = null;
-        }
-        return true;
-    }
 
-    //TODO
-    private static byte[] GetSplitedChunk(String path, int index, int size)
+    // Devuelve el tamaño exacto del bloque cifrado (para Content-Length) o -1 si no existe
+    public static long GetChunkSize(Path archivoEnc, int chunkNumber) throws IOException
     {
-        return null;
-    }
-
-    private static double GetSize(String pathString)
-    {
-        Path path = Path.of(pathString);
-        try {
-            long bytes = Files.size(path);
-            return bytes / (1024.0 * 1024.0);
-        } catch (IOException e) {
-            System.err.println("No se pudo obtener el tamaño: " + e.getMessage());
+        if (archivoEnc == null || chunkNumber < 0 || !Files.exists(archivoEnc))
             return -1;
+
+        long totalSize = Files.size(archivoEnc);
+        long offset = (long) chunkNumber * ENCRYPTED_CHUNK_BYTES;
+        if (offset >= totalSize)
+            return -1;
+
+        return Math.min(ENCRYPTED_CHUNK_BYTES, totalSize - offset);
+    }
+
+    // Fase 2 (Chunk): lee el bloque chunkNumber desde su offset y lo escribe en out
+    public static boolean SendChunk(Path archivoEnc, int chunkNumber, OutputStream out)
+    {
+        try
+        {
+            long bytesRestantes = GetChunkSize(archivoEnc, chunkNumber);
+            if (bytesRestantes <= 0 || out == null)
+                return false;
+
+            long offset = (long) chunkNumber * ENCRYPTED_CHUNK_BYTES;
+            byte[] buffer = new byte[BUFFER_SIZE];
+
+            try (RandomAccessFile raf = new RandomAccessFile(archivoEnc.toFile(), "r"))
+            {
+                raf.seek(offset);
+                while (bytesRestantes > 0)
+                {
+                    int maxLeer = (int) Math.min(buffer.length, bytesRestantes);
+                    int leidos = raf.read(buffer, 0, maxLeer);
+                    if (leidos == -1)
+                        break;
+
+                    out.write(buffer, 0, leidos);
+                    bytesRestantes -= leidos;
+                }
+            }
+            out.flush();
+            return true;
         }
+        catch (IOException e)
+        {
+            System.err.println("[StreamManagerServer] Error en SendChunk: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // Fase 3 (Final): verifica que el archivo sigue íntegro y devuelve sus metadatos finales (/status)
+    public static FileMeta SendEnd(Path archivoEnc)
+    {
+        return SendStart(archivoEnc);
+    }
+
+    /* BORRADO Y VALIDACIÓN */
+
+    public static boolean BorrarArchivo(String rutaArchivo)
+    {
+        if (rutaArchivo == null || rutaArchivo.isBlank())
+            return false;
+
+        try
+        {
+            Path base = STORAGE_PATH.toAbsolutePath().normalize();
+            Path objetivo = Path.of(rutaArchivo).toAbsolutePath().normalize();
+            if (!objetivo.startsWith(base))
+                return false;
+
+            return Files.deleteIfExists(objetivo);
+        }
+        catch (IOException e)
+        {
+            System.err.println("[StreamManagerServer] Error al borrar archivo: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private static boolean esIdValido(String uploadId)
+    {
+        return uploadId != null && !uploadId.isBlank()
+                && !uploadId.contains("..") && !uploadId.contains("/") && !uploadId.contains("\\");
     }
 }

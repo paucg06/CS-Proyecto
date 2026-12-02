@@ -14,9 +14,6 @@ public class ApiClient
     private static final String BASE_URL = "http://localhost:8080/api";
     private static final HttpClient client = HttpClient.newHttpClient();
 
-    //Tamanyo de bloque: 64MB
-    public static final int CHUNK_SIZE = 64 * 1024 * 1024;
-
     //Token corto (10 min) funciona dentro de Authorization
     private static String jwtToken = null;
 
@@ -47,7 +44,7 @@ public class ApiClient
     /* AUTENTICACION */
 
     //Crear un USUARIO (POST)
-    public static String Register(String username, String authSecret, String publicKey, String privateKeyEnc, String salt, String iv)
+    public static String Register(String username, String authSecret, String publicKey, String privateKeyEnc)
     {
         try
         {
@@ -55,9 +52,7 @@ public class ApiClient
                 .put("username", username)
                 .put("authSecret", authSecret)
                 .put("publicKey", publicKey)
-                .put("privateKeyEnc", privateKeyEnc)
-                .put("salt", salt)
-                .put("iv", iv);
+                .put("privateKeyEnc", privateKeyEnc);
 
             HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/auth/register"))
@@ -208,14 +203,13 @@ public class ApiClient
     }
 
     //Iniciar subida de archivo por bloques (POST)
-    public static String InitiateUpload(String fileName, long fileSize, String iv, String aesKey, int totalChunks)
+    public static String InitiateUpload(String fileName, long fileSize, String aesKey, int totalChunks)
     {
         try
         {
             JSONObject json = new JSONObject()
                 .put("fileName", fileName)
                 .put("fileSize", fileSize)
-                .put("iv", iv)
                 .put("aesKey", aesKey)
                 .put("totalChunks", totalChunks);
 
@@ -235,7 +229,7 @@ public class ApiClient
     }
 
     //Subir bloque de archivo (POST)
-    public static String UploadChunk(String uploadId, int chunkNumber, String iv, byte[] chunk)
+    public static String UploadChunk(String uploadId, int chunkNumber, byte[] chunk)
     {
         try
         {
@@ -243,7 +237,6 @@ public class ApiClient
                 .uri(URI.create(BASE_URL + "/files/upload/" + encUrl(uploadId) + "/chunk/" + chunkNumber))
                 .header("Authorization", "Bearer " + jwtToken)
                 .header("Content-Type", "application/octet-stream")
-                .header("X-Chunk-IV", iv != null ? iv : "")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(chunk))
                 .build();
 
@@ -390,6 +383,8 @@ public class ApiClient
         try
         {
             HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
+            if (res.statusCode() < 200 || res.statusCode() >= 300)
+                throw new RuntimeException("Error HTTP " + res.statusCode() + ": " + res.body());
             return res.body();
         }
         catch (Exception e)
