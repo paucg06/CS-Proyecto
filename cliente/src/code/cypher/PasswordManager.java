@@ -4,8 +4,14 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+
 public class PasswordManager
 {
+    public static final int ITERACIONES_PBKDF2 = 310_000;
+    public static final int LONGITUD_SALT = 32;
+
     //Esta funcion se elminara una vez refactorizado cliente.
     //Old
     public static byte[] CodePass(String password, byte[] salt) //Aplica hash+salt a la contrasenya
@@ -58,5 +64,27 @@ public class PasswordManager
         result[1] = Arrays.copyOfRange(hashed, mitad, hashed.length);
 
         return result;
+    }
+
+    public static byte[][] SplitPass(char[] password, byte[] salt)
+    {
+        PBEKeySpec spec = new PBEKeySpec(password, salt, ITERACIONES_PBKDF2, 256);
+        try
+        {
+            byte[] derivada = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+            byte[][] result = new byte[2][];
+            result[0] = Arrays.copyOfRange(derivada, 0, 16);
+            result[1] = Arrays.copyOfRange(derivada, 16, 32);
+            Arrays.fill(derivada, (byte) 0);
+            return result;
+        }
+        catch (Exception e)
+        {
+            throw new IllegalStateException("PBKDF2 no esta disponible en este entorno.", e);
+        }
+        finally
+        {
+            spec.clearPassword();
+        }
     }
 }

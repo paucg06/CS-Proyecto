@@ -29,10 +29,8 @@ echo.
 
 java -cp "servidor\bin;servidor\lib\*" Main
 
-if errorlevel 1 (
-    echo.
-    color 0C
-    echo [ERROR] El servidor se ha detenido inesperadamente.
-    echo.
-    pause
-)
+echo.
+color 0C
+echo [AVISO] El servidor se ha detenido. Revisa el mensaje de arriba.
+echo.
+pause

@@ -1,22 +1,4 @@
-// ============================================================
-// DbManager: guarda y lee CLAVES en el archivo database.csv
-//
-// Esta clase NO cifra nada. Solo guarda y lee texto.
-//
-// Un CSV es un archivo de texto donde cada línea es un registro
-// y las columnas se separan con ";". Ejemplo de database.csv:
-//
-//   USUARIO;u;clavePublica;clavePrivadaCifrada;salt;iv
-//   ARCHIVO;foto.jpg;archivoCifrado;iv;claveAESCifrada;u
-//
-// Las columnas son:  tipo ; campo1 ; campo2 ; campo3 ; campo4 ; campo5
-//
-// Hay dos tipos de línea:
-//   USUARIO -> las claves RSA (pública y privada protegida)
-//   ARCHIVO -> un archivo cifrado y su clave AES
-//
-// IMPORTANTE: la carpeta src/database se crea sola si no existe.
-// ============================================================
+
 
 import java.io.*; // clases para leer y escribir archivos
 import java.util.ArrayList;

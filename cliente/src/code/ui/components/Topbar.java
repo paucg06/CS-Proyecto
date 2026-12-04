@@ -2,23 +2,32 @@ package ui.components;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import java.awt.*;
+
+import ui.Tema;
 
 public class Topbar extends JPanel {
 
-    private final Color TEXTO = new Color(32, 33, 36);
-    private final Color GRIS = new Color(95, 99, 104);
-
     private JLabel titulo;
+    private JLabel subtitulo;
     private JTextField buscador;
+    private Tema.Boton refrescar;
+
+    private Runnable alBuscar = () -> {};
+    private Runnable alRefrescar = () -> {};
 
     public Topbar() {
 
-        setLayout(new BorderLayout(20, 0));
-        setBackground(Color.WHITE);
+        setLayout(new BorderLayout(24, 0));
+        setBackground(Tema.SUPERFICIE);
 
-        setBorder(new EmptyBorder(15, 30, 15, 30));
-        setPreferredSize(new Dimension(0, 75));
+        setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, 0, Tema.BORDE),
+                new EmptyBorder(14, 32, 14, 28)
+        ));
+        setPreferredSize(new Dimension(0, 78));
 
         crearContenido();
     }
@@ -26,70 +35,92 @@ public class Topbar extends JPanel {
     private void crearContenido() {
 
         // TÍTULO DE LA SECCIÓN
-        titulo = new JLabel("Mis archivos");
-        titulo.setFont(new Font("SansSerif", Font.BOLD, 21));
-        titulo.setForeground(TEXTO);
+        JPanel textos = new JPanel();
+        textos.setOpaque(false);
+        textos.setLayout(new BoxLayout(textos, BoxLayout.Y_AXIS));
 
-        add(titulo, BorderLayout.WEST);
+        titulo = Tema.etiqueta("Mis archivos", Font.BOLD, 20, Tema.TEXTO);
+        subtitulo = Tema.etiqueta("", Font.PLAIN, 12.5f, Tema.TEXTO_SUAVE);
+        textos.add(Box.createVerticalGlue());
+        textos.add(titulo);
+        textos.add(subtitulo);
+        textos.add(Box.createVerticalGlue());
+
+        add(textos, BorderLayout.WEST);
 
         // BUSCADOR
-        JPanel panelBuscador = new JPanel(new BorderLayout());
-        panelBuscador.setBackground(new Color(248, 249, 250));
-        panelBuscador.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(
-                        new Color(218, 220, 224)
-                ),
-                new EmptyBorder(5, 12, 5, 12)
-        ));
-
-        buscador = new JTextField();
-        buscador.setFont(new Font("SansSerif", Font.PLAIN, 14));
-        buscador.setBorder(null);
-        buscador.setOpaque(false);
-
+        buscador = Tema.campoTexto("Buscar archivos por nombre o propietario...");
+        buscador.setBorder(BorderFactory.createCompoundBorder(new Tema.BordeCampo(), new EmptyBorder(0, 26, 0, 0)));
+        buscador.setPreferredSize(new Dimension(380, 44));
         buscador.setToolTipText("Buscar archivos...");
+        buscador.getDocument().addDocumentListener(new DocumentListener() {
+            @Override public void insertUpdate(DocumentEvent e) { alBuscar.run(); }
+            @Override public void removeUpdate(DocumentEvent e) { alBuscar.run(); }
+            @Override public void changedUpdate(DocumentEvent e) { alBuscar.run(); }
+        });
 
-        JLabel iconoBuscar = new JLabel("⌕ ");
-        iconoBuscar.setFont(new Font("SansSerif", Font.PLAIN, 23));
-        iconoBuscar.setForeground(GRIS);
+        JLayeredPane capa = new JLayeredPane() {
+            @Override
+            public void doLayout() {
+                buscador.setBounds(0, 0, getWidth(), getHeight());
+                getComponent(0).setBounds(14, (getHeight() - 18) / 2, 18, 18);
+            }
 
-        panelBuscador.add(iconoBuscar, BorderLayout.WEST);
-        panelBuscador.add(buscador, BorderLayout.CENTER);
+            @Override
+            public Dimension getPreferredSize() {
+                return new Dimension(420, 44);
+            }
+        };
+        JLabel lupa = new JLabel(new Tema.Icono("buscar", 18, Tema.TEXTO_SUAVE));
+        capa.add(lupa, JLayeredPane.PALETTE_LAYER);
+        capa.add(buscador, JLayeredPane.DEFAULT_LAYER);
 
-        panelBuscador.setPreferredSize(new Dimension(350, 40));
+        JPanel panelBuscador = new JPanel(new GridBagLayout());
+        panelBuscador.setOpaque(false);
+        GridBagConstraints c = new GridBagConstraints();
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.weightx = 1;
+        c.insets = new Insets(0, 0, 0, 0);
+        panelBuscador.add(capa, c);
 
         add(panelBuscador, BorderLayout.CENTER);
 
-        // USUARIO
-        JPanel panelUsuario = new JPanel(new FlowLayout(
-                FlowLayout.RIGHT, 8, 0
-        ));
+        refrescar = Tema.botonIcono("refrescar", Tema.TEXTO_SUAVE, "Actualizar la lista de archivos");
+        refrescar.addActionListener(e -> alRefrescar.run());
 
-        panelUsuario.setBackground(Color.WHITE);
+        JPanel panelDerecha = new JPanel(new GridBagLayout());
+        panelDerecha.setOpaque(false);
+        panelDerecha.add(refrescar);
 
-        JLabel avatar = new JLabel("U");
-        avatar.setHorizontalAlignment(SwingConstants.CENTER);
-        avatar.setPreferredSize(new Dimension(35, 35));
-        avatar.setOpaque(true);
-        avatar.setBackground(new Color(232, 240, 254));
-        avatar.setForeground(new Color(26, 115, 232));
-        avatar.setFont(new Font("SansSerif", Font.BOLD, 15));
-
-        JLabel nombreUsuario = new JLabel("Usuario");
-        nombreUsuario.setFont(new Font("SansSerif", Font.PLAIN, 13));
-        nombreUsuario.setForeground(TEXTO);
-
-        panelUsuario.add(avatar);
-        panelUsuario.add(nombreUsuario);
-
-        add(panelUsuario, BorderLayout.EAST);
+        add(panelDerecha, BorderLayout.EAST);
     }
 
     public void cambiarTitulo(String nuevoTitulo) {
         titulo.setText(nuevoTitulo);
     }
 
+    public void cambiarSubtitulo(String texto) {
+        subtitulo.setText(texto);
+    }
+
+    public void mostrarBuscador(boolean visible) {
+        buscador.getParent().getParent().setVisible(visible);
+        refrescar.setVisible(visible);
+    }
+
     public String getTextoBusqueda() {
         return buscador.getText();
+    }
+
+    public void limpiarBusqueda() {
+        buscador.setText("");
+    }
+
+    public void setAlBuscar(Runnable r) {
+        alBuscar = r;
+    }
+
+    public void setAlRefrescar(Runnable r) {
+        alRefrescar = r;
     }
 }

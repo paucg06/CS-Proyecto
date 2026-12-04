@@ -4,14 +4,19 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.security.KeyFactory;
+import java.security.Signature;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.function.BiConsumer;
 
 import org.json.JSONObject;
 
@@ -27,12 +32,31 @@ public class StreamManagerClient
 
     private static OutputStream outputStream;
 
+    private static volatile boolean ultimaFirmaVerificada = false;
+    private static volatile String ultimoError = null;
+
+    public static boolean isUltimaFirmaVerificada()
+    {
+        return ultimaFirmaVerificada;
+    }
+
+    public static String getUltimoError()
+    {
+        return ultimoError;
+    }
+
     /* SUBIDA (Inicio -> Chunk -> Final) ------------------------------------------------------------------------------------*/
 
     // Sube un archivo cifrándolo por bloques con AES-GCM y protegiendo la clave AES con la clave pública RSA
     // Devuelve el fileId asignado por el servidor, o null si falla
     public static String Upload(Path rutaArchivo, String nombreArchivo)
     {
+        return Upload(rutaArchivo, nombreArchivo, null);
+    }
+
+    public static String Upload(Path rutaArchivo, String nombreArchivo, BiConsumer<Long, Long> progreso)
+    {
+        byte[] claveAES = null;
         try
         {
             if (rutaArchivo == null || !Files.isRegularFile(rutaArchivo))
@@ -47,28 +71,39 @@ public class StreamManagerClient
 
             long fileSize = Files.size(rutaArchivo);
             int totalChunks = Math.max(1, (int) Math.ceil((double) fileSize / CHUNK_SIZE_BYTES));
-            byte[] claveAES = RandKeyGenerator.GenKey(16);
+            claveAES = RandKeyGenerator.GenKey(16);
+            Signature firma = RSA.IniciarFirma(SessionManager.getPrivateKey());
 
             String uploadId = UpStart(nombreArchivo, fileSize, totalChunks, claveAES, publicKey);
             if (uploadId == null)
                 return null;
 
+            long hechos = 0;
+            if (progreso != null) progreso.accept(0L, fileSize);
             try (InputStream in = Files.newInputStream(rutaArchivo))
             {
                 for (int i = 0; i < totalChunks; i++)
                 {
                     byte[] plainChunk = in.readNBytes(CHUNK_SIZE_BYTES);
-                    if (!UpChunk(uploadId, i, plainChunk, claveAES))
+                    firma.update(plainChunk);
+                    if (!UpChunk(uploadId, i, totalChunks, plainChunk, claveAES))
                         return null;
+                    hechos += plainChunk.length;
+                    if (progreso != null) progreso.accept(hechos, fileSize);
                 }
             }
 
-            return UpEnd(uploadId);
+            return UpEnd(uploadId, Base64.getEncoder().encodeToString(firma.sign()));
         }
         catch (Exception e)
         {
             System.err.println("[StreamManagerClient] Error en Upload: " + e.getMessage());
             return null;
+        }
+        finally
+        {
+            if (claveAES != null)
+                Arrays.fill(claveAES, (byte) 0);
         }
     }
 
@@ -93,12 +128,12 @@ public class StreamManagerClient
         }
     }
 
-    public static boolean UpChunk(String uploadId, int chunkNumber, byte[] plainChunk, byte[] claveAES)
+    public static boolean UpChunk(String uploadId, int chunkNumber, int totalChunks, byte[] plainChunk, byte[] claveAES)
     {
         try
         {
             byte[] iv = RandKeyGenerator.GenKey(IV_LENGTH);
-            byte[] codedChunk = AES.Encode(plainChunk, claveAES, iv);
+            byte[] codedChunk = AES.Encode(plainChunk, claveAES, iv, AadBloque(chunkNumber, totalChunks));
 
             // Concatena [12B IV][datos cifrados + tag GCM]
             byte[] payload = new byte[IV_LENGTH + codedChunk.length];
@@ -115,11 +150,11 @@ public class StreamManagerClient
         }
     }
 
-    public static String UpEnd(String uploadId)
+    public static String UpEnd(String uploadId, String firmaB64)
     {
         try
         {
-            String resp = ApiClient.CompleteUpload(uploadId);
+            String resp = ApiClient.CompleteUpload(uploadId, firmaB64);
             JSONObject json = new JSONObject(resp);
             if (!json.optBoolean("ok", false))
                 return null;
@@ -143,7 +178,16 @@ public class StreamManagerClient
 
     public static Path Download(String fileId, Path rutaDestino)
     {
+        return Download(fileId, rutaDestino, null);
+    }
+
+    public static Path Download(String fileId, Path rutaDestino, BiConsumer<Long, Long> progreso)
+    {
         Path destinoFinal = null;
+        boolean completado = false;
+        byte[] claveAES = null;
+        ultimaFirmaVerificada = false;
+        ultimoError = null;
         try
         {
             PrivateKey privateKey = SessionManager.getPrivateKey();
@@ -156,17 +200,36 @@ public class StreamManagerClient
 
             destinoFinal = Path.of(meta.getString("destinoFinal"));
             int totalChunks = meta.getInt("totalChunks");
-            byte[] claveAES = RSA.Decode(Base64.getDecoder().decode(meta.getString("aesKey")), privateKey);
+            long fileSize = meta.optLong("fileSize", 0);
+            claveAES = RSA.Decode(Base64.getDecoder().decode(meta.getString("aesKey")), privateKey);
 
+            String firmaB64 = meta.optString("signature", "");
+            Signature verificador = firmaB64.isEmpty() ? null : RSA.IniciarVerificacion(ClavePublicaDe(meta.getString("owner")));
+
+            long hechos = 0;
+            if (progreso != null) progreso.accept(0L, fileSize);
             for (int i = 0; i < totalChunks; i++)
             {
-                if (!DownChunk(fileId, i, claveAES))
+                long escritos = DownChunk(fileId, i, totalChunks, claveAES, verificador);
+                if (escritos < 0)
+                {
+                    ultimoError = "El archivo cifrado está dañado o ha sido manipulado (fallo de integridad AES-GCM).";
                     return null;
+                }
+                hechos += escritos;
+                if (progreso != null) progreso.accept(hechos, fileSize);
             }
 
             if (!DownEnd(fileId))
                 return null;
 
+            if (verificador != null && !verificador.verify(Base64.getDecoder().decode(firmaB64)))
+            {
+                ultimoError = "La firma digital no es válida: el archivo no es el que subió su propietario.";
+                return null;
+            }
+            ultimaFirmaVerificada = verificador != null;
+            completado = true;
             return destinoFinal;
         }
         catch (Exception e)
@@ -177,6 +240,12 @@ public class StreamManagerClient
         finally
         {
             cerrarOutputStream();
+            if (claveAES != null)
+                Arrays.fill(claveAES, (byte) 0);
+            if (!completado && destinoFinal != null)
+            {
+                try { Files.deleteIfExists(destinoFinal); } catch (IOException ignored) {}
+            }
         }
     }
 
@@ -220,7 +289,7 @@ public class StreamManagerClient
         }
     }
 
-    public static boolean DownChunk(String fileId, int chunkNumber, byte[] claveAES)
+    public static long DownChunk(String fileId, int chunkNumber, int totalChunks, byte[] claveAES, Signature verificador)
     {
         try
         {
@@ -233,17 +302,19 @@ public class StreamManagerClient
 
             byte[] iv = Arrays.copyOfRange(payload, 0, IV_LENGTH);
             byte[] codedChunk = Arrays.copyOfRange(payload, IV_LENGTH, payload.length);
-            byte[] plainChunk = AES.Decode(codedChunk, claveAES, iv);
+            byte[] plainChunk = AES.Decode(codedChunk, claveAES, iv, AadBloque(chunkNumber, totalChunks));
 
+            if (verificador != null)
+                verificador.update(plainChunk);
             if (plainChunk.length > 0)
                 outputStream.write(plainChunk);
 
-            return true;
+            return plainChunk.length;
         }
         catch (Exception e)
         {
             System.err.println("[StreamManagerClient] Error en DownChunk (" + chunkNumber + "): " + e.getMessage());
-            return false;
+            return -1;
         }
     }
 
@@ -269,6 +340,20 @@ public class StreamManagerClient
         {
             cerrarOutputStream();
         }
+    }
+
+    private static byte[] AadBloque(int chunkNumber, int totalChunks)
+    {
+        return ByteBuffer.allocate(8).putInt(chunkNumber).putInt(totalChunks).array();
+    }
+
+    private static PublicKey ClavePublicaDe(String usuario) throws Exception
+    {
+        if (usuario.equals(SessionManager.getUserName()))
+            return SessionManager.getPublicKey();
+        JSONObject json = new JSONObject(ApiClient.GetPublicKey(usuario));
+        byte[] bytes = Base64.getDecoder().decode(json.getString("publicKey"));
+        return KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(bytes));
     }
 
     private static void cerrarOutputStream()

@@ -4,7 +4,10 @@ CREATE TABLE IF NOT EXISTS USUARIO (
     Password TEXT NOT NULL,
     Public_Key TEXT,
     Private_Key TEXT,
-    Salt_de_Login TEXT
+    Salt_de_Login TEXT,
+    Salt_Cliente TEXT,
+    TOTP_Secret TEXT,
+    TOTP_Activo INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS ARCHIVO (
@@ -14,6 +17,9 @@ CREATE TABLE IF NOT EXISTS ARCHIVO (
     Nombre TEXT,
     AES_key TEXT,
     Ruta_Archivo TEXT,
+    Firma TEXT,
+    Tamano INTEGER,
+    Fecha TEXT,
     FOREIGN KEY (Usuario) REFERENCES USUARIO(Username),
     FOREIGN KEY (Propietario) REFERENCES USUARIO(Username)
 );

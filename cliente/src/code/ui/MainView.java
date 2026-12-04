@@ -3,11 +3,21 @@ package ui;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.awt.datatransfer.DataFlavor;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.io.File;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 
 import service.ArchivoInfo;
+import service.SessionManager;
+import ui.components.BarraEstado;
 import ui.components.Sidebar;
 import ui.components.Topbar;
 
@@ -16,7 +26,11 @@ public class MainView extends JPanel {
     private CardLayout cartas;
     private JPanel contenido;
     private Topbar barraSuperior;
-    private JPanel listaArchivos; // se rellena con mostrarArchivos()
+    private Sidebar menu;
+    private final BarraEstado barraEstado = new BarraEstado();
+
+    private JPanel listaArchivos;
+    private JPanel listaCompartidos;
 
     // Lo que hay que hacer para volver a pedir la lista al servidor (lo pone Prueba)
     private Runnable alRecargar = () -> {};
@@ -24,40 +38,79 @@ public class MainView extends JPanel {
     // Descargar / compartir / eliminar. Al cambiar algo, recarga la lista.
     private final AccionesArchivo acciones = new AccionesArchivo(this, () -> alRecargar.run());
 
-    private final Color FONDO = new Color(248, 249, 250);
-    private final Color TEXTO = new Color(32, 33, 36);
-    private final Color GRIS = new Color(95, 99, 104);
-    private final Color BORDE = new Color(218, 220, 224);
-    private final Color AZUL = new Color(26, 115, 232);
-    private final Color ROJO = new Color(217, 48, 37);
+    private List<ArchivoInfo> archivos = new ArrayList<>();
+    private String usuarioActual = "";
+    private String seccionActual = "MIS_ARCHIVOS";
+    private String ordenActual = "Más recientes";
+    private final List<JComboBox<String>> selectoresOrden = new ArrayList<>();
+
+    private final JLabel contadorMios = Tema.etiqueta("", Font.PLAIN, 12.5f, Tema.TEXTO_SUAVE);
+    private final JLabel contadorCompartidos = Tema.etiqueta("", Font.PLAIN, 12.5f, Tema.TEXTO_SUAVE);
+
+    private final JLabel insignia2FA = Tema.insignia("Inactiva", Tema.AVISO_SUAVE, Tema.AVISO);
+    private final Tema.Boton boton2FA = new Tema.Boton("Activar", Tema.Estilo.PRIMARIO);
+    private final JLabel texto2FA = Tema.etiqueta("", Font.PLAIN, 13, Tema.TEXTO_SUAVE);
+
+    // ANCHO DE LA COLUMNA DE ACCIONES (igual en cabecera y filas para que cuadren)
+    private static final int ANCHO_PROPIETARIO = 170;
+    private static final int ANCHO_TAMANO = 100;
+    private static final int ANCHO_FECHA = 160;
+    private static final int ANCHO_ACCIONES = 140;
+
+    private static final DateTimeFormatter FORMATO_FECHA =
+            DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.forLanguageTag("es")).withZone(ZoneId.systemDefault());
 
     public MainView(Runnable alCerrarSesion) {
 
         setLayout(new BorderLayout());
-        setBackground(FONDO);
+        setBackground(Tema.FONDO);
 
-        // BARRA SUPERIOR
-        barraSuperior = new Topbar();
-        add(barraSuperior, BorderLayout.NORTH);
+        acciones.setBarraEstado(barraEstado);
 
         // MENÚ LATERAL
-        Sidebar menu = new Sidebar(
+        menu = new Sidebar(
                 this::cambiarSeccion,
-                alCerrarSesion
+                alCerrarSesion,
+                acciones::seleccionarYSubir
         );
 
         add(menu, BorderLayout.WEST);
 
+        // BARRA SUPERIOR
+        barraSuperior = new Topbar();
+        barraSuperior.setAlBuscar(this::repintarListas);
+        barraSuperior.setAlRefrescar(() -> alRecargar.run());
+
         // CONTENIDO CENTRAL
         cartas = new CardLayout();
         contenido = new JPanel(cartas);
-        contenido.setBackground(FONDO);
+        contenido.setBackground(Tema.FONDO);
 
         contenido.add(crearPanelMisArchivos(), "MIS_ARCHIVOS");
-        contenido.add(crearPanelTemporal("Compartido conmigo"), "COMPARTIDO");
-        contenido.add(crearPanelTemporal("Papelera"), "PAPELERA");
+        contenido.add(crearPanelCompartidos(), "COMPARTIDO");
+        contenido.add(crearPanelSeguridad(), "SEGURIDAD");
 
-        add(contenido, BorderLayout.CENTER);
+        JLayeredPane capas = new JLayeredPane() {
+            @Override
+            public void doLayout() {
+                contenido.setBounds(0, 0, getWidth(), getHeight());
+                int ancho = Math.min(560, getWidth() - 48);
+                int alto = Math.max(62, barraEstado.getPreferredSize().height);
+                barraEstado.setBounds(getWidth() - ancho - 24, getHeight() - alto - 20, ancho, alto);
+            }
+        };
+        capas.add(contenido, JLayeredPane.DEFAULT_LAYER);
+        capas.add(barraEstado, JLayeredPane.POPUP_LAYER);
+        barraEstado.addComponentListener(new java.awt.event.ComponentAdapter() {
+            @Override public void componentShown(java.awt.event.ComponentEvent e) { capas.doLayout(); }
+        });
+
+        JPanel columna = new JPanel(new BorderLayout());
+        columna.add(barraSuperior, BorderLayout.NORTH);
+        columna.add(capas, BorderLayout.CENTER);
+        add(columna, BorderLayout.CENTER);
+
+        instalarArrastrar(this);
 
         cambiarSeccion("MIS_ARCHIVOS");
     }
@@ -65,23 +118,11 @@ public class MainView extends JPanel {
     // MOSTRAR ARCHIVOS REALES (lo llama Prueba con los datos del servidor)
     public void mostrarArchivos(List<ArchivoInfo> archivos, String usuarioActual) {
 
-        listaArchivos.removeAll();
-        listaArchivos.add(crearCabecera());
-
-        if (archivos.isEmpty()) {
-            JLabel vacio = new JLabel("No tienes archivos todavía.");
-            vacio.setBorder(new EmptyBorder(13, 12, 13, 5));
-            vacio.setForeground(GRIS);
-            listaArchivos.add(vacio);
-        }
-
-        for (ArchivoInfo a : archivos) {
-            boolean esMio = a.propietario().equals(usuarioActual);
-            listaArchivos.add(crearFilaArchivo(a, esMio));
-        }
-
-        listaArchivos.revalidate();
-        listaArchivos.repaint();
+        this.archivos = new ArrayList<>(archivos);
+        this.usuarioActual = usuarioActual == null ? "" : usuarioActual;
+        menu.setUsuario(this.usuarioActual, SessionManager.isDosFactores());
+        actualizarSeguridad();
+        repintarListas();
     }
 
     // Prueba nos dice cómo recargar la lista (p. ej. después de eliminar un archivo)
@@ -89,269 +130,448 @@ public class MainView extends JPanel {
         this.alRecargar = alRecargar;
     }
 
+    public void limpiar() {
+        archivos = new ArrayList<>();
+        usuarioActual = "";
+        barraSuperior.limpiarBusqueda();
+        barraEstado.ocultar();
+        repintarListas();
+        cambiarSeccion("MIS_ARCHIVOS");
+    }
+
+    public BarraEstado getBarraEstado() {
+        return barraEstado;
+    }
+
     // CAMBIAR SECCIÓN
     private void cambiarSeccion(String seccion) {
 
+        seccionActual = seccion;
         cartas.show(contenido, seccion);
+        menu.seleccionar(seccion);
+        barraSuperior.mostrarBuscador(!"SEGURIDAD".equals(seccion));
 
         switch (seccion) {
 
             case "MIS_ARCHIVOS":
                 barraSuperior.cambiarTitulo("Mis archivos");
+                barraSuperior.cambiarSubtitulo("Cifrados en tu equipo antes de subirse al servidor");
                 break;
 
             case "COMPARTIDO":
                 barraSuperior.cambiarTitulo("Compartido conmigo");
+                barraSuperior.cambiarSubtitulo("Archivos que otros usuarios han compartido contigo");
                 break;
 
-            case "PAPELERA":
-                barraSuperior.cambiarTitulo("Papelera");
+            case "SEGURIDAD":
+                barraSuperior.cambiarTitulo("Seguridad");
+                barraSuperior.cambiarSubtitulo("Tu cuenta, tus claves y cómo se protegen tus datos");
+                actualizarSeguridad();
                 break;
         }
     }
 
+
     // PANEL PRINCIPAL DE ARCHIVOS
     private JPanel crearPanelMisArchivos() {
 
-        JPanel panel = new JPanel(new BorderLayout(0, 25));
-        panel.setBackground(FONDO);
-        panel.setBorder(new EmptyBorder(30, 35, 30, 35));
+        JPanel contenidoArchivos = new JPanel();
+        contenidoArchivos.setLayout(new BoxLayout(contenidoArchivos, BoxLayout.Y_AXIS));
+        contenidoArchivos.setBackground(Tema.FONDO);
+        contenidoArchivos.setBorder(new EmptyBorder(26, 30, 90, 30));
 
-        JPanel zonaSuperior = new JPanel(new BorderLayout());
-        zonaSuperior.setBackground(FONDO);
+        listaArchivos = new JPanel();
+        contenidoArchivos.add(crearTarjetaLista("Todos tus archivos", contadorMios, listaArchivos));
 
-        JLabel titulo = new JLabel("Mi unidad");
-        titulo.setFont(new Font("SansSerif", Font.BOLD, 23));
-        titulo.setForeground(TEXTO);
+        return envolverEnScroll(contenidoArchivos);
+    }
 
-        JLabel descripcion = new JLabel("Gestiona todos tus archivos y carpetas");
-        descripcion.setFont(new Font("SansSerif", Font.PLAIN, 13));
-        descripcion.setForeground(GRIS);
+
+    private JPanel crearPanelCompartidos() {
+
+        JPanel cont = new JPanel();
+        cont.setLayout(new BoxLayout(cont, BoxLayout.Y_AXIS));
+        cont.setBackground(Tema.FONDO);
+        cont.setBorder(new EmptyBorder(26, 30, 90, 30));
+
+        JLabel aviso = Tema.etiqueta("<html><div style='width:600px'>Archivos que otros usuarios han compartido contigo. "
+                + "Al descargarlos se descifran con tu clave privada y se comprueba la firma del propietario.</div></html>",
+                Font.PLAIN, 13, Tema.TEXTO_SUAVE);
+        aviso.setAlignmentX(LEFT_ALIGNMENT);
+        cont.add(aviso);
+        cont.add(Box.createVerticalStrut(18));
+
+        listaCompartidos = new JPanel();
+        cont.add(crearTarjetaLista("Compartidos contigo", contadorCompartidos, listaCompartidos));
+
+        return envolverEnScroll(cont);
+    }
+
+
+    private JPanel crearPanelSeguridad() {
+
+        JPanel cont = new JPanel();
+        cont.setLayout(new BoxLayout(cont, BoxLayout.Y_AXIS));
+        cont.setBackground(Tema.FONDO);
+        cont.setBorder(new EmptyBorder(26, 30, 90, 30));
+
+        Tema.Tarjeta tarjeta2FA = new Tema.Tarjeta(new BorderLayout(18, 0));
+        tarjeta2FA.setAlignmentX(LEFT_ALIGNMENT);
+        tarjeta2FA.setMaximumSize(new Dimension(Integer.MAX_VALUE, 130));
+        tarjeta2FA.setBorder(new EmptyBorder(24, 26, 24, 26));
+
+        JLabel icono = new JLabel(new Tema.Icono("huella", 34, Tema.PRIMARIO));
+        icono.setVerticalAlignment(SwingConstants.TOP);
 
         JPanel textos = new JPanel();
+        textos.setOpaque(false);
         textos.setLayout(new BoxLayout(textos, BoxLayout.Y_AXIS));
-        textos.setBackground(FONDO);
+        JPanel filaTitulo = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        filaTitulo.setOpaque(false);
+        filaTitulo.setAlignmentX(LEFT_ALIGNMENT);
+        filaTitulo.add(Tema.etiqueta("Verificación en dos pasos (2FA)   ", Font.BOLD, 16, Tema.TEXTO));
+        filaTitulo.add(insignia2FA);
+        texto2FA.setAlignmentX(LEFT_ALIGNMENT);
+        textos.add(filaTitulo);
+        textos.add(Box.createVerticalStrut(8));
+        textos.add(texto2FA);
 
-        textos.add(titulo);
-        textos.add(Box.createVerticalStrut(6));
-        textos.add(descripcion);
-
-        // BOTÓN ORDENAR
-        JButton ordenar = new JButton("Ordenar por nombre");
-        ordenar.setBackground(Color.WHITE);
-        ordenar.setForeground(GRIS);
-        ordenar.setFocusPainted(false);
-        ordenar.setCursor(new Cursor(Cursor.HAND_CURSOR));
-        ordenar.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDE),
-                new EmptyBorder(8, 12, 8, 12)
-        ));
-
-        zonaSuperior.add(textos, BorderLayout.WEST);
-        zonaSuperior.add(ordenar, BorderLayout.EAST);
-
-        // CONTENIDO DESPLAZABLE
-        JPanel contenidoArchivos = new JPanel();
-        contenidoArchivos.setLayout(new BoxLayout(
-                contenidoArchivos,
-                BoxLayout.Y_AXIS
-        ));
-        contenidoArchivos.setBackground(FONDO);
-
-        // CARPETAS
-        JLabel tituloCarpetas = crearTituloApartado("Carpetas");
-
-        contenidoArchivos.add(tituloCarpetas);
-        contenidoArchivos.add(Box.createVerticalStrut(15));
-
-        JPanel gridCarpetas = new JPanel(new GridLayout(0, 3, 15, 15));
-        gridCarpetas.setBackground(FONDO);
-
-        gridCarpetas.add(crearTarjetaCarpeta("Documentos", "12 elementos"));
-        gridCarpetas.add(crearTarjetaCarpeta("Imágenes", "28 elementos"));
-        gridCarpetas.add(crearTarjetaCarpeta("Proyectos", "5 elementos"));
-        gridCarpetas.add(crearTarjetaCarpeta("Universidad", "16 elementos"));
-
-        contenidoArchivos.add(gridCarpetas);
-        contenidoArchivos.add(Box.createVerticalStrut(35));
-
-        // ARCHIVOS
-        JLabel tituloArchivos = crearTituloApartado("Archivos recientes");
-
-        contenidoArchivos.add(tituloArchivos);
-        contenidoArchivos.add(Box.createVerticalStrut(15));
-
-        contenidoArchivos.add(crearListaArchivos());
-
-        JScrollPane scroll = new JScrollPane(contenidoArchivos);
-        scroll.setBorder(null);
-        scroll.getViewport().setBackground(FONDO);
-        scroll.getVerticalScrollBar().setUnitIncrement(16);
-
-        panel.add(zonaSuperior, BorderLayout.NORTH);
-        panel.add(scroll, BorderLayout.CENTER);
-
-        return panel;
-    }
-
-    // TÍTULOS DE APARTADOS
-    private JLabel crearTituloApartado(String texto) {
-
-        JLabel titulo = new JLabel(texto);
-        titulo.setFont(new Font("SansSerif", Font.BOLD, 16));
-        titulo.setForeground(TEXTO);
-
-        return titulo;
-    }
-
-    // TARJETAS DE CARPETAS
-    private JPanel crearTarjetaCarpeta(String nombre, String elementos) {
-
-        JPanel tarjeta = new JPanel(new BorderLayout(10, 5));
-        tarjeta.setBackground(Color.WHITE);
-
-        tarjeta.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDE),
-                new EmptyBorder(15, 15, 15, 15)
-        ));
-
-        JLabel icono = new JLabel("📁");
-        icono.setFont(new Font("SansSerif", Font.PLAIN, 27));
-
-        JLabel nombreCarpeta = new JLabel(nombre);
-        nombreCarpeta.setFont(new Font("SansSerif", Font.BOLD, 13));
-        nombreCarpeta.setForeground(TEXTO);
-
-        JLabel cantidad = new JLabel(elementos);
-        cantidad.setFont(new Font("SansSerif", Font.PLAIN, 11));
-        cantidad.setForeground(GRIS);
-
-        JPanel informacion = new JPanel();
-        informacion.setLayout(new BoxLayout(informacion, BoxLayout.Y_AXIS));
-        informacion.setBackground(Color.WHITE);
-
-        informacion.add(nombreCarpeta);
-        informacion.add(Box.createVerticalStrut(5));
-        informacion.add(cantidad);
-
-        tarjeta.add(icono, BorderLayout.WEST);
-        tarjeta.add(informacion, BorderLayout.CENTER);
-
-        tarjeta.setCursor(new Cursor(Cursor.HAND_CURSOR));
-
-        tarjeta.addMouseListener(new MouseAdapter() {
-
-            @Override
-            public void mouseEntered(MouseEvent e) {
-                tarjeta.setBackground(new Color(245, 248, 252));
-                informacion.setBackground(new Color(245, 248, 252));
-            }
-
-            @Override
-            public void mouseExited(MouseEvent e) {
-                tarjeta.setBackground(Color.WHITE);
-                informacion.setBackground(Color.WHITE);
-            }
-
-            @Override
-            public void mouseClicked(MouseEvent e) {
-                System.out.println("Abrir carpeta: " + nombre);
-            }
+        JPanel envBoton = new JPanel(new GridBagLayout());
+        envBoton.setOpaque(false);
+        envBoton.add(boton2FA);
+        boton2FA.addActionListener(e -> {
+            Runnable refrescar = () -> {
+                actualizarSeguridad();
+                menu.setUsuario(usuarioActual, SessionManager.isDosFactores());
+            };
+            if (SessionManager.isDosFactores()) DialogoDosFactores.desactivar(this, refrescar);
+            else DialogoDosFactores.configurar(this, refrescar);
         });
 
+        tarjeta2FA.add(icono, BorderLayout.WEST);
+        tarjeta2FA.add(textos, BorderLayout.CENTER);
+        tarjeta2FA.add(envBoton, BorderLayout.EAST);
+
+        cont.add(tarjeta2FA);
+        cont.add(Box.createVerticalStrut(22));
+
+        Tema.Tarjeta proteccion = new Tema.Tarjeta(null);
+        proteccion.setLayout(new BoxLayout(proteccion, BoxLayout.Y_AXIS));
+        proteccion.setAlignmentX(LEFT_ALIGNMENT);
+        proteccion.setBorder(new EmptyBorder(24, 26, 18, 26));
+
+        JLabel tituloProt = Tema.etiqueta("Cómo se protegen tus archivos", Font.BOLD, 16, Tema.TEXTO);
+        tituloProt.setAlignmentX(LEFT_ALIGNMENT);
+        proteccion.add(tituloProt);
+        proteccion.add(Box.createVerticalStrut(14));
+        proteccion.add(filaProteccion("candado", "Cifrado de archivos",
+                "AES-128-GCM con una clave aleatoria distinta para cada archivo. Cada bloque de 64 MB lleva su IV y queda ligado a su posición (AAD)."));
+        proteccion.add(filaProteccion("llave", "Protección de las claves",
+                "La clave AES de cada archivo se cifra con tu clave pública RSA-2048 (OAEP con SHA-256)."));
+        proteccion.add(filaProteccion("escudo", "Contraseña",
+                "PBKDF2-HMAC-SHA256 (310.000 iteraciones + sal). La mitad del resultado te autentica; la otra mitad cifra tu clave privada y nunca sale de tu equipo."));
+        proteccion.add(filaProteccion("firma", "Integridad y autoría",
+                "Cada archivo se firma con SHA256withRSA. Al descargarlo se verifica la firma del propietario."));
+        proteccion.add(filaProteccion("reloj", "Sesión",
+                "Token JWT de 10 minutos que se renueva solo con un refresh token rotatorio de 7 días. Bloqueo tras 5 intentos fallidos."));
+
+        cont.add(proteccion);
+
+        return envolverEnScroll(cont);
+    }
+
+    private static class PanelAjustado extends JPanel implements Scrollable {
+        PanelAjustado(JComponent interior) {
+            super(new BorderLayout());
+            setBackground(Tema.FONDO);
+            add(interior, BorderLayout.CENTER);
+        }
+        @Override public Dimension getPreferredScrollableViewportSize() { return getPreferredSize(); }
+        @Override public int getScrollableUnitIncrement(Rectangle r, int o, int d) { return 18; }
+        @Override public int getScrollableBlockIncrement(Rectangle r, int o, int d) { return r.height - 40; }
+        @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        @Override public boolean getScrollableTracksViewportHeight() { return false; }
+    }
+
+    private JPanel filaProteccion(String icono, String titulo, String texto) {
+        JPanel fila = new JPanel(new BorderLayout(16, 0));
+        fila.setOpaque(false);
+        fila.setAlignmentX(LEFT_ALIGNMENT);
+        fila.setBorder(new EmptyBorder(10, 0, 10, 0));
+
+        JLabel ic = new JLabel(new Tema.Icono(icono, 20, Tema.PRIMARIO));
+        ic.setVerticalAlignment(SwingConstants.TOP);
+        ic.setBorder(new EmptyBorder(2, 0, 0, 0));
+
+        JPanel t = new JPanel();
+        t.setOpaque(false);
+        t.setLayout(new BoxLayout(t, BoxLayout.Y_AXIS));
+        t.add(Tema.etiqueta(titulo, Font.BOLD, 13.5f, Tema.TEXTO));
+        t.add(Box.createVerticalStrut(3));
+        t.add(Tema.etiqueta("<html><div style='width:540px'>" + texto + "</div></html>", Font.PLAIN, 12.5f, Tema.TEXTO_SUAVE));
+
+        fila.add(ic, BorderLayout.WEST);
+        fila.add(t, BorderLayout.CENTER);
+        return fila;
+    }
+
+    private void actualizarSeguridad() {
+        boolean activo = SessionManager.isDosFactores();
+        if (activo) {
+            Tema.cambiarInsignia(insignia2FA, "Activa", Tema.EXITO_SUAVE, Tema.EXITO);
+            texto2FA.setText("<html><div style='width:480px'>Además de tu contraseña, al iniciar sesión se pide un código de 6 dígitos de tu app de autenticación.</div></html>");
+            boton2FA.setText("Desactivar");
+        } else {
+            Tema.cambiarInsignia(insignia2FA, "Inactiva", Tema.AVISO_SUAVE, Tema.AVISO);
+            texto2FA.setText("<html><div style='width:480px'>Recomendado: aunque alguien robe tu contraseña no podrá entrar sin el código de tu móvil.</div></html>");
+            boton2FA.setText("Activar");
+        }
+    }
+
+
+    private JPanel envolverEnScroll(JPanel interior) {
+        JPanel envoltorio = new JPanel(new BorderLayout());
+        envoltorio.setBackground(Tema.FONDO);
+        JScrollPane scroll = new JScrollPane(new PanelAjustado(interior));
+        scroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        Tema.scrollFino(scroll);
+        scroll.getViewport().setBackground(Tema.FONDO);
+        envoltorio.add(scroll, BorderLayout.CENTER);
+        return envoltorio;
+    }
+
+    private Tema.Tarjeta crearTarjetaLista(String titulo, JLabel contador, JPanel lista) {
+
+        Tema.Tarjeta tarjeta = new Tema.Tarjeta(new BorderLayout(), 8);
+        tarjeta.setAlignmentX(LEFT_ALIGNMENT);
+        tarjeta.setBorder(new EmptyBorder(8, 8, 12, 8));
+
+        JPanel cabecera = new JPanel(new BorderLayout());
+        cabecera.setOpaque(false);
+        cabecera.setBorder(new EmptyBorder(14, 16, 14, 12));
+
+        JPanel izq = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        izq.setOpaque(false);
+        izq.add(Tema.etiqueta(titulo + "   ", Font.BOLD, 15.5f, Tema.TEXTO));
+        izq.add(contador);
+
+        // BOTÓN ORDENAR
+        JComboBox<String> ordenar = new JComboBox<>(new String[]{"Más recientes", "Nombre (A-Z)", "Tamaño"});
+        ordenar.setFont(Tema.fuente(Font.PLAIN, 13));
+        ordenar.setFocusable(false);
+        ordenar.setCursor(new Cursor(Cursor.HAND_CURSOR));
+        ordenar.addActionListener(e -> {
+            String elegido = (String) ordenar.getSelectedItem();
+            if (elegido != null && !elegido.equals(ordenActual)) {
+                ordenActual = elegido;
+                for (JComboBox<String> otro : selectoresOrden) otro.setSelectedItem(elegido);
+                repintarListas();
+            }
+        });
+        selectoresOrden.add(ordenar);
+        JPanel der = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        der.setOpaque(false);
+        der.add(Tema.etiqueta("Ordenar por", Font.PLAIN, 12.5f, Tema.TEXTO_SUAVE));
+        der.add(ordenar);
+
+        cabecera.add(izq, BorderLayout.WEST);
+        cabecera.add(der, BorderLayout.EAST);
+
+        lista.setLayout(new BoxLayout(lista, BoxLayout.Y_AXIS));
+        lista.setOpaque(false);
+
+        tarjeta.add(cabecera, BorderLayout.NORTH);
+        tarjeta.add(lista, BorderLayout.CENTER);
         return tarjeta;
     }
 
-    // LISTA DE ARCHIVOS (vacía al principio, solo con la cabecera)
-    private JPanel crearListaArchivos() {
+    private void repintarListas() {
 
-        listaArchivos = new JPanel(new GridLayout(0, 1, 0, 0));
-        listaArchivos.setBackground(Color.WHITE);
-        listaArchivos.setBorder(BorderFactory.createLineBorder(BORDE));
+        String filtro = barraSuperior.getTextoBusqueda().trim().toLowerCase(Locale.ROOT);
+        List<ArchivoInfo> mios = new ArrayList<>();
+        List<ArchivoInfo> compartidos = new ArrayList<>();
 
-        listaArchivos.add(crearCabecera());
+        for (ArchivoInfo a : archivos) {
+            boolean esMio = a.propietario().equals(usuarioActual);
+            boolean coincide = filtro.isEmpty()
+                    || a.nombre().toLowerCase(Locale.ROOT).contains(filtro)
+                    || a.propietario().toLowerCase(Locale.ROOT).contains(filtro);
+            if (!coincide) continue;
+            (esMio ? mios : compartidos).add(a);
+        }
 
-        return listaArchivos;
+        Comparator<ArchivoInfo> comp;
+        switch (ordenActual) {
+            case "Nombre (A-Z)": comp = Comparator.comparing(a -> a.nombre().toLowerCase(Locale.ROOT)); break;
+            case "Tamaño": comp = Comparator.comparingLong(ArchivoInfo::tamano).reversed(); break;
+            default: comp = Comparator.comparing((ArchivoInfo a) -> a.fecha() == null ? "" : a.fecha()).reversed()
+                    .thenComparing(a -> -parseId(a.id()));
+        }
+        mios.sort(comp);
+        compartidos.sort(comp);
+
+        long totalMios = archivos.stream().filter(a -> a.propietario().equals(usuarioActual)).count();
+        contadorMios.setText(mios.size() + (mios.size() == 1 ? " archivo" : " archivos"));
+        contadorCompartidos.setText(compartidos.size() + (compartidos.size() == 1 ? " archivo" : " archivos"));
+
+        rellenarLista(listaArchivos, mios, true, filtro.isEmpty());
+        rellenarLista(listaCompartidos, compartidos, false, filtro.isEmpty());
     }
 
-    // ANCHO DE LA COLUMNA DE ACCIONES (igual en cabecera y filas para que cuadren)
-    private static final int ANCHO_ACCIONES = 330;
+    private static long parseId(String id) {
+        try { return Long.parseLong(id); } catch (Exception e) { return 0; }
+    }
+
+    private void rellenarLista(JPanel lista, List<ArchivoInfo> datos, boolean propios, boolean sinFiltro) {
+
+        lista.removeAll();
+        lista.add(crearCabecera());
+
+        if (datos.isEmpty()) {
+            lista.add(crearVacio(propios, sinFiltro));
+        }
+
+        for (ArchivoInfo a : datos) {
+            lista.add(crearFilaArchivo(a, propios));
+        }
+
+        lista.revalidate();
+        lista.repaint();
+    }
+
+    private JPanel crearVacio(boolean propios, boolean sinFiltro) {
+        JPanel vacio = new JPanel();
+        vacio.setOpaque(false);
+        vacio.setLayout(new BoxLayout(vacio, BoxLayout.Y_AXIS));
+        vacio.setBorder(new EmptyBorder(40, 0, 40, 0));
+        vacio.setAlignmentX(LEFT_ALIGNMENT);
+
+        String titulo, texto;
+        if (!sinFiltro) {
+            titulo = "No hay resultados";
+            texto = "Ningún archivo coincide con la búsqueda.";
+        } else if (propios) {
+            titulo = "Aún no tienes archivos";
+            texto = "Arrastra archivos aquí o pulsa «Subir archivos». Se cifran en tu equipo antes de enviarse.";
+        } else {
+            titulo = "Nadie ha compartido archivos contigo todavía";
+            texto = "Cuando otro usuario comparta un archivo contigo aparecerá aquí.";
+        }
+
+        JLabel ic = new JLabel(new Tema.Icono(propios && sinFiltro ? "subir" : "archivos", 40, new Color(163, 163, 163)));
+        JLabel t1 = Tema.etiqueta(titulo, Font.BOLD, 15, Tema.TEXTO);
+        JLabel t2 = Tema.etiqueta(texto, Font.PLAIN, 13, Tema.TEXTO_SUAVE);
+        for (JComponent c : new JComponent[]{ic, t1, t2}) c.setAlignmentX(CENTER_ALIGNMENT);
+        vacio.add(ic);
+        vacio.add(Box.createVerticalStrut(12));
+        vacio.add(t1);
+        vacio.add(Box.createVerticalStrut(6));
+        vacio.add(t2);
+
+        if (propios && sinFiltro) {
+            Tema.Boton subir = new Tema.Boton("Seleccionar archivos", new Tema.Icono("subir", 16, Tema.PRIMARIO), Tema.Estilo.SECUNDARIO);
+            subir.setForeground(Tema.PRIMARIO);
+            subir.setAlignmentX(CENTER_ALIGNMENT);
+            subir.addActionListener(e -> acciones.seleccionarYSubir());
+            vacio.add(Box.createVerticalStrut(16));
+            vacio.add(subir);
+        }
+        return vacio;
+    }
 
     // CABECERA DE LA LISTA
     private JPanel crearCabecera() {
 
-        JPanel fila = new JPanel(new BorderLayout());
-        fila.setBackground(FONDO);
-        fila.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, BORDE));
-        fila.setPreferredSize(new Dimension(0, 45));
+        JPanel fila = new JPanel(new GridBagLayout());
+        fila.setBackground(Tema.FONDO);
+        fila.setBorder(new EmptyBorder(0, 16, 0, 12));
+        fila.setAlignmentX(LEFT_ALIGNMENT);
+        fila.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
+        fila.setPreferredSize(new Dimension(600, 38));
 
-        JPanel columnas = new JPanel(new GridLayout(1, 2));
-        columnas.setOpaque(false);
-        columnas.add(crearCelda("Nombre", true));
-        columnas.add(crearCelda("Propietario", true));
-
-        JLabel acciones = crearCelda("Acciones", true);
-        acciones.setPreferredSize(new Dimension(ANCHO_ACCIONES, 0));
-
-        fila.add(columnas, BorderLayout.CENTER);
-        fila.add(acciones, BorderLayout.EAST);
-
+        anyadirColumnas(fila,
+                crearCelda("NOMBRE"),
+                crearCelda("PROPIETARIO"),
+                crearCelda("TAMAÑO"),
+                crearCelda("SUBIDO"),
+                crearCelda("ACCIONES"));
         return fila;
     }
 
     // FILA DE UN ARCHIVO:  [ nombre | propietario ]  [Descargar] [Compartir] [Eliminar]
     private JPanel crearFilaArchivo(ArchivoInfo archivo, boolean esMio) {
 
-        JPanel fila = new JPanel(new BorderLayout());
-        fila.setBackground(Color.WHITE);
-        fila.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, BORDE));
-        fila.setPreferredSize(new Dimension(0, 45));
+        JPanel fila = new JPanel(new GridBagLayout());
+        fila.setBackground(Tema.SUPERFICIE);
+        fila.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(240, 240, 240)),
+                new EmptyBorder(0, 16, 0, 12)));
+        fila.setAlignmentX(LEFT_ALIGNMENT);
+        fila.setMaximumSize(new Dimension(Integer.MAX_VALUE, 64));
+        fila.setPreferredSize(new Dimension(600, 64));
 
-        // Columnas de texto
-        JPanel columnas = new JPanel(new GridLayout(1, 2));
-        columnas.setOpaque(false);
-        columnas.add(crearCelda("📄  " + archivo.nombre(), false));
-        columnas.add(crearCelda(esMio ? "Yo" : archivo.propietario(), false));
+        JLabel nombre = Tema.etiqueta(archivo.nombre(), Font.BOLD, 13.5f, Tema.TEXTO);
+        nombre.setToolTipText(archivo.nombre());
+        JLabel detalle = Tema.etiqueta(" AES-128-GCM · firmado", Font.PLAIN, 11.5f, Tema.TEXTO_SUAVE);
+        detalle.setIcon(new Tema.Icono("candado", 11, Tema.TEXTO_SUAVE));
+        JPanel textosNombre = new JPanel();
+        textosNombre.setOpaque(false);
+        textosNombre.setLayout(new BoxLayout(textosNombre, BoxLayout.Y_AXIS));
+        textosNombre.add(nombre);
+        textosNombre.add(Box.createVerticalStrut(2));
+        textosNombre.add(detalle);
+        JPanel celdaNombre = new JPanel(new BorderLayout(12, 0));
+        celdaNombre.setOpaque(false);
+        JPanel envIcono = new JPanel(new GridBagLayout());
+        envIcono.setOpaque(false);
+        envIcono.add(new JLabel(new Tema.IconoArchivo(archivo.nombre(), 38)));
+        celdaNombre.add(envIcono, BorderLayout.WEST);
+        celdaNombre.add(textosNombre, BorderLayout.CENTER);
+
+        JPanel celdaProp = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        celdaProp.setOpaque(false);
+        Tema.Avatar av = new Tema.Avatar(24);
+        av.setNombre(archivo.propietario());
+        celdaProp.add(av);
+        celdaProp.add(Tema.etiqueta(esMio ? "Tú" : archivo.propietario(), Font.PLAIN, 13, Tema.TEXTO));
+
+        JLabel tam = Tema.etiqueta(Tema.tamano(archivo.tamano()), Font.PLAIN, 13, Tema.TEXTO_SUAVE);
+        JLabel fecha = Tema.etiqueta(formatearFecha(archivo.fecha()), Font.PLAIN, 13, Tema.TEXTO_SUAVE);
 
         // Botones de acción
-        JButton descargar = crearBotonAccion("Descargar", AZUL);
-        JButton compartir = crearBotonAccion("Compartir", AZUL);
-        JButton eliminar  = crearBotonAccion("Eliminar", ROJO);
+        Tema.Boton descargar = Tema.botonIcono("descargar", Tema.PRIMARIO, "Descargar y descifrar");
+        Tema.Boton compartir = Tema.botonIcono("compartir", Tema.PRIMARIO, "Compartir con otro usuario");
+        Tema.Boton eliminar  = Tema.botonIcono("eliminar", Tema.PELIGRO, "Eliminar");
 
         descargar.addActionListener(e -> acciones.descargar(archivo));
         compartir.addActionListener(e -> acciones.compartir(archivo));
         eliminar.addActionListener(e -> acciones.eliminar(archivo));
 
+        JPanel panelBotones = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        panelBotones.setOpaque(false);
+        panelBotones.add(descargar);
+
         // Solo el propietario puede compartir o borrar (el servidor también lo comprueba,
         // pero así el usuario lo ve antes de intentarlo).
-        if (!esMio) {
-            compartir.setEnabled(false);
-            eliminar.setEnabled(false);
-            compartir.setToolTipText("Solo el propietario puede compartir este archivo");
-            eliminar.setToolTipText("Solo el propietario puede eliminar este archivo");
+        if (esMio) {
+            panelBotones.add(compartir);
+            panelBotones.add(eliminar);
         }
 
-        JPanel panelBotones = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 8));
-        panelBotones.setOpaque(false);
-        panelBotones.setPreferredSize(new Dimension(ANCHO_ACCIONES, 45));
-        panelBotones.add(descargar);
-        panelBotones.add(compartir);
-        panelBotones.add(eliminar);
-
-        fila.add(columnas, BorderLayout.CENTER);
-        fila.add(panelBotones, BorderLayout.EAST);
+        anyadirColumnas(fila, celdaNombre, celdaProp, tam, fecha, panelBotones);
 
         // Efecto hover + menú con clic derecho (mismas acciones que los botones)
-        fila.addMouseListener(new MouseAdapter() {
+        MouseAdapter raton = new MouseAdapter() {
 
             @Override
             public void mouseEntered(MouseEvent e) {
-                fila.setBackground(new Color(245, 248, 252));
+                fila.setBackground(Tema.HOVER_FILA);
             }
 
             @Override
             public void mouseExited(MouseEvent e) {
-                fila.setBackground(Color.WHITE);
+                Point p = SwingUtilities.convertPoint(e.getComponent(), e.getPoint(), fila);
+                if (!fila.contains(p)) fila.setBackground(Tema.SUPERFICIE);
             }
 
             @Override
@@ -359,11 +579,11 @@ public class MainView extends JPanel {
 
                 if (SwingUtilities.isRightMouseButton(e)) {
 
-                    JPopupMenu menu = new JPopupMenu();
+                    JPopupMenu menuContextual = new JPopupMenu();
 
-                    JMenuItem itemDescargar = new JMenuItem("Descargar");
-                    JMenuItem itemCompartir = new JMenuItem("Compartir");
-                    JMenuItem itemEliminar  = new JMenuItem("Eliminar");
+                    JMenuItem itemDescargar = new JMenuItem("Descargar", new Tema.Icono("descargar", 15, Tema.TEXTO_SUAVE));
+                    JMenuItem itemCompartir = new JMenuItem("Compartir", new Tema.Icono("compartir", 15, Tema.TEXTO_SUAVE));
+                    JMenuItem itemEliminar  = new JMenuItem("Eliminar", new Tema.Icono("eliminar", 15, Tema.PELIGRO));
 
                     itemDescargar.addActionListener(ev -> acciones.descargar(archivo));
                     itemCompartir.addActionListener(ev -> acciones.compartir(archivo));
@@ -372,61 +592,98 @@ public class MainView extends JPanel {
                     itemCompartir.setEnabled(esMio);
                     itemEliminar.setEnabled(esMio);
 
-                    menu.add(itemDescargar);
-                    menu.add(itemCompartir);
-                    menu.addSeparator();
-                    menu.add(itemEliminar);
+                    menuContextual.add(itemDescargar);
+                    menuContextual.add(itemCompartir);
+                    menuContextual.addSeparator();
+                    menuContextual.add(itemEliminar);
 
-                    menu.show(fila, e.getX(), e.getY());
+                    Point p = SwingUtilities.convertPoint(e.getComponent(), e.getPoint(), fila);
+                    menuContextual.show(fila, p.x, p.y);
+                } else if (e.getClickCount() == 2) {
+                    acciones.descargar(archivo);
                 }
             }
-        });
+        };
+        fila.addMouseListener(raton);
+        for (Component c : new Component[]{celdaNombre, nombre, detalle, celdaProp, tam, fecha}) {
+            c.addMouseListener(raton);
+        }
 
         return fila;
     }
 
-    // CELDA DE TEXTO (cabecera o fila normal)
-    private JLabel crearCelda(String texto, boolean cabecera) {
+    private void anyadirColumnas(JPanel fila, JComponent nombre, JComponent propietario, JComponent tamano, JComponent fecha, JComponent acciones) {
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = 0;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.anchor = GridBagConstraints.WEST;
 
-        JLabel etiqueta = new JLabel(texto);
-        etiqueta.setFont(new Font("SansSerif", cabecera ? Font.BOLD : Font.PLAIN, 12));
-        etiqueta.setForeground(cabecera ? GRIS : TEXTO);
-        etiqueta.setBorder(new EmptyBorder(13, 12, 13, 5));
+        c.gridx = 0; c.weightx = 1;
+        fila.add(nombre, c);
+
+        c.weightx = 0;
+        c.gridx = 1; fila.add(fijo(propietario, ANCHO_PROPIETARIO), c);
+        c.gridx = 2; fila.add(fijo(tamano, ANCHO_TAMANO), c);
+        c.gridx = 3; fila.add(fijo(fecha, ANCHO_FECHA), c);
+        c.gridx = 4; fila.add(fijo(acciones, ANCHO_ACCIONES), c);
+    }
+
+    private JComponent fijo(JComponent comp, int ancho) {
+        Dimension d = new Dimension(ancho, Math.max(comp.getPreferredSize().height, 20));
+        comp.setPreferredSize(d);
+        comp.setMinimumSize(d);
+        return comp;
+    }
+
+    // CELDA DE TEXTO (cabecera o fila normal)
+    private JLabel crearCelda(String texto) {
+
+        JLabel etiqueta = Tema.etiqueta(texto, Font.BOLD, 11, Tema.TEXTO_SUAVE);
+        etiqueta.setBorder(new EmptyBorder(0, 0, 0, 0));
 
         return etiqueta;
     }
 
-    // BOTÓN PEQUEÑO DE ACCIÓN
-    private JButton crearBotonAccion(String texto, Color color) {
-
-        JButton boton = new JButton(texto);
-        boton.setFont(new Font("SansSerif", Font.PLAIN, 12));
-        boton.setForeground(color);
-        boton.setBackground(Color.WHITE);
-        boton.setFocusPainted(false);
-        boton.setCursor(new Cursor(Cursor.HAND_CURSOR));
-        boton.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDE),
-                new EmptyBorder(4, 10, 4, 10)
-        ));
-
-        return boton;
+    private static String formatearFecha(String iso) {
+        if (iso == null || iso.isBlank()) return "—";
+        try {
+            return FORMATO_FECHA.format(Instant.parse(iso));
+        } catch (Exception e) {
+            return iso;
+        }
     }
 
-    // PANELES TEMPORALES
-    private JPanel crearPanelTemporal(String titulo) {
+    private void instalarArrastrar(JComponent raiz) {
+        TransferHandler manejador = new TransferHandler() {
+            @Override
+            public boolean canImport(TransferSupport soporte) {
+                return soporte.isDataFlavorSupported(DataFlavor.javaFileListFlavor);
+            }
 
-        JPanel panel = new JPanel(new BorderLayout());
+            @Override
+            @SuppressWarnings("unchecked")
+            public boolean importData(TransferSupport soporte) {
+                if (!canImport(soporte)) return false;
+                try {
+                    List<File> lista = (List<File>) soporte.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);
+                    acciones.subir(lista);
+                    return true;
+                } catch (Exception ex) {
+                    return false;
+                }
+            }
+        };
+        aplicarManejador(raiz, manejador);
+    }
 
-        panel.setBackground(FONDO);
-        panel.setBorder(new EmptyBorder(30, 35, 30, 35));
-
-        JLabel mensaje = new JLabel(titulo);
-        mensaje.setFont(new Font("SansSerif", Font.PLAIN, 16));
-        mensaje.setForeground(GRIS);
-
-        panel.add(mensaje, BorderLayout.NORTH);
-
-        return panel;
+    private void aplicarManejador(Component c, TransferHandler manejador) {
+        if (c instanceof JPanel || c instanceof JScrollPane || c instanceof JViewport || c instanceof JLayeredPane) {
+            ((JComponent) c).setTransferHandler(manejador);
+        }
+        if (c instanceof Container) {
+            for (Component hijo : ((Container) c).getComponents()) {
+                aplicarManejador(hijo, manejador);
+            }
+        }
     }
 }

@@ -60,17 +60,58 @@ public class ServerDb
         {
             System.err.println("[ServerDb] Error al inicializar la base de datos: " + e.getMessage());
         }
+        migrar();
+    }
+
+    private static void migrar()
+    {
+        String[][] columnas = {
+            {"USUARIO", "Salt_Cliente", "TEXT"},
+            {"USUARIO", "TOTP_Secret", "TEXT"},
+            {"USUARIO", "TOTP_Activo", "INTEGER NOT NULL DEFAULT 0"},
+            {"ARCHIVO", "Firma", "TEXT"},
+            {"ARCHIVO", "Tamano", "INTEGER"},
+            {"ARCHIVO", "Fecha", "TEXT"}
+        };
+        try (Connection conn = getConnection())
+        {
+            for (String[] c : columnas)
+            {
+                boolean existe = false;
+                try (Statement st = conn.createStatement();
+                     ResultSet rs = st.executeQuery("PRAGMA table_info(" + c[0] + ")"))
+                {
+                    while (rs.next())
+                    {
+                        if (c[1].equalsIgnoreCase(rs.getString("name")))
+                            existe = true;
+                    }
+                }
+                if (!existe)
+                {
+                    try (Statement st = conn.createStatement())
+                    {
+                        st.execute("ALTER TABLE " + c[0] + " ADD COLUMN " + c[1] + " " + c[2]);
+                        System.out.println("[ServerDb] Columna anyadida: " + c[0] + "." + c[1]);
+                    }
+                }
+            }
+        }
+        catch (SQLException e)
+        {
+            System.err.println("[ServerDb] Error al migrar la base de datos: " + e.getMessage());
+        }
     }
 
 
     public static boolean registrarUsuario(String username, String passwordHash,
                                            String publicKey, String privateKeyEnc,
-                                           String salt)
+                                           String salt, String saltCliente)
     {
         if(existeUsuario(username))
             return false;
-        String sql = "INSERT INTO USUARIO (Username, Password, Public_Key, Private_Key, Salt_de_Login)" +
-                     " VALUES (?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO USUARIO (Username, Password, Public_Key, Private_Key, Salt_de_Login, Salt_Cliente)" +
+                     " VALUES (?, ?, ?, ?, ?, ?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -79,6 +120,7 @@ public class ServerDb
             ps.setString(3, publicKey);
             ps.setString(4, privateKeyEnc);
             ps.setString(5, salt);
+            ps.setString(6, saltCliente);
             ps.executeUpdate();
             return true;
         }
@@ -196,15 +238,81 @@ public class ServerDb
         return null;
     }
 
-    
+    public static String obtenerSaltCliente(String username)
+    {
+        String sql = "SELECT Salt_Cliente FROM USUARIO WHERE Username = ?";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql))
+        {
+            ps.setString(1, username);
+            try (ResultSet rs = ps.executeQuery())
+            {
+                if (rs.next())
+                {
+                    return rs.getString("Salt_Cliente");
+                }
+            }
+        }
+        catch (SQLException e)
+        {
+            System.err.println("[ServerDb] Error al obtener salt del cliente: " + e.getMessage());
+        }
+        return null;
+    }
 
+    public static String[] obtenerTotp(String username)
+    {
+        String sql = "SELECT TOTP_Secret, TOTP_Activo FROM USUARIO WHERE Username = ?";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql))
+        {
+            ps.setString(1, username);
+            try (ResultSet rs = ps.executeQuery())
+            {
+                if (rs.next())
+                {
+                    return new String[]{ rs.getString("TOTP_Secret"), String.valueOf(rs.getInt("TOTP_Activo")) };
+                }
+            }
+        }
+        catch (SQLException e)
+        {
+            System.err.println("[ServerDb] Error al obtener 2FA: " + e.getMessage());
+        }
+        return null;
+    }
+
+    public static boolean guardarTotp(String username, String secretoCifrado, boolean activo)
+    {
+        String sql = "UPDATE USUARIO SET TOTP_Secret = ?, TOTP_Activo = ? WHERE Username = ?";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql))
+        {
+            ps.setString(1, secretoCifrado);
+            ps.setInt(2, activo ? 1 : 0);
+            ps.setString(3, username);
+            return ps.executeUpdate() == 1;
+        }
+        catch (SQLException e)
+        {
+            System.err.println("[ServerDb] Error al guardar 2FA: " + e.getMessage());
+        }
+        return false;
+    }
+
+    
     /**
      * Guarda un nuevo archivo en la base de datos.
      * El contenido cifrado se almacena en Ruta_Archivo y la clave AES cifrada en AES_key.
      */
     public static String guardarArchivo(String usuario, String nombre, String aesKey, String contenidoCifrado)
     {
-        String sql = "INSERT INTO ARCHIVO (Usuario, Propietario, Nombre, AES_key, Ruta_Archivo) VALUES (?, ?, ?, ?, ?)";
+        return guardarArchivo(usuario, nombre, aesKey, contenidoCifrado, null, 0);
+    }
+
+    public static String guardarArchivo(String usuario, String nombre, String aesKey, String contenidoCifrado, String firma, long tamano)
+    {
+        String sql = "INSERT INTO ARCHIVO (Usuario, Propietario, Nombre, AES_key, Ruta_Archivo, Firma, Tamano, Fecha) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS))
         {
@@ -213,6 +321,9 @@ public class ServerDb
             ps.setString(3, nombre);
             ps.setString(4, aesKey);
             ps.setString(5, contenidoCifrado);
+            ps.setString(6, firma);
+            ps.setLong(7, tamano);
+            ps.setString(8, Instant.now().toString());
             ps.executeUpdate();
             try (ResultSet rs = ps.getGeneratedKeys())
             {
@@ -234,7 +345,7 @@ public class ServerDb
      */
     public static String[][] listarArchivos(String usuario)
     {
-        String sql = "SELECT id, Nombre, Propietario FROM ARCHIVO WHERE Usuario = ? ORDER BY id";
+        String sql = "SELECT id, Nombre, Propietario, Tamano, Fecha FROM ARCHIVO WHERE Usuario = ? ORDER BY id";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -247,7 +358,9 @@ public class ServerDb
                     lista.add(new String[]{
                         String.valueOf(rs.getLong("id")),
                         rs.getString("Nombre"),
-                        rs.getString("Propietario")
+                        rs.getString("Propietario"),
+                        String.valueOf(rs.getLong("Tamano")),
+                        rs.getString("Fecha")
                     });
                 }
                 return lista.toArray(new String[0][]);
@@ -265,7 +378,7 @@ public class ServerDb
      */
     public static String[] obtenerArchivo(String fileId, String usuario)
     {
-        String sql = "SELECT id, Nombre, Propietario, AES_key, Ruta_Archivo FROM ARCHIVO WHERE id = ? AND Usuario = ?";
+        String sql = "SELECT id, Nombre, Propietario, AES_key, Ruta_Archivo, Firma, Tamano FROM ARCHIVO WHERE id = ? AND Usuario = ?";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -280,7 +393,9 @@ public class ServerDb
                         rs.getString("Nombre"),
                         rs.getString("Propietario"),
                         rs.getString("AES_key"),
-                        rs.getString("Ruta_Archivo")
+                        rs.getString("Ruta_Archivo"),
+                        rs.getString("Firma"),
+                        String.valueOf(rs.getLong("Tamano"))
                     };
                 }
             }
@@ -321,7 +436,7 @@ public class ServerDb
     
     public static boolean compartirArchivo(String fileId, String targetUser, String aesKeyCifrada)
     {
-        String sqlSelect = "SELECT Propietario, Nombre, Ruta_Archivo FROM ARCHIVO WHERE id = ?";
+        String sqlSelect = "SELECT Propietario, Nombre, Ruta_Archivo, Firma, Tamano, Fecha FROM ARCHIVO WHERE id = ?";
         try (Connection conn = getConnection();
              PreparedStatement psSelect = conn.prepareStatement(sqlSelect))
         {
@@ -336,6 +451,9 @@ public class ServerDb
                 String propietario      = rs.getString("Propietario");
                 String nombre           = rs.getString("Nombre");
                 String contenidoCifrado = rs.getString("Ruta_Archivo");
+                String firma            = rs.getString("Firma");
+                long tamano             = rs.getLong("Tamano");
+                String fecha            = rs.getString("Fecha");
 
                 // Verificar que el usuario destino no tenga ya acceso
                 String sqlCheck = "SELECT 1 FROM ARCHIVO WHERE Ruta_Archivo = ? AND Usuario = ?";
@@ -354,7 +472,7 @@ public class ServerDb
                 }
 
                 // Insertar nueva fila de acceso compartido
-                String sqlInsert = "INSERT INTO ARCHIVO (Usuario, Propietario, Nombre, AES_key, Ruta_Archivo) VALUES (?, ?, ?, ?, ?)";
+                String sqlInsert = "INSERT INTO ARCHIVO (Usuario, Propietario, Nombre, AES_key, Ruta_Archivo, Firma, Tamano, Fecha) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
                 try (PreparedStatement psInsert = conn.prepareStatement(sqlInsert))
                 {
                     psInsert.setString(1, targetUser);
@@ -362,6 +480,9 @@ public class ServerDb
                     psInsert.setString(3, nombre);
                     psInsert.setString(4, aesKeyCifrada);
                     psInsert.setString(5, contenidoCifrado);
+                    psInsert.setString(6, firma);
+                    psInsert.setLong(7, tamano);
+                    psInsert.setString(8, fecha);
                     psInsert.executeUpdate();
                     return true;
                 }

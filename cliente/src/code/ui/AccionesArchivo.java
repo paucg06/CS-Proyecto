@@ -2,13 +2,16 @@ package ui;
 
 import javax.swing.*;
 import java.awt.*;
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 
 import org.json.JSONObject;
 
@@ -17,6 +20,7 @@ import service.ApiClient;
 import service.ArchivoInfo;
 import service.SessionManager;
 import service.StreamManagerClient;
+import ui.components.BarraEstado;
 
 /**
  * Acciones que se pueden hacer sobre un archivo desde la interfaz:
@@ -34,21 +38,117 @@ public class AccionesArchivo {
 
     private final Component padre;     // ventana sobre la que se centran los diálogos
     private final Runnable alCambiar;  // se llama cuando la lista cambia (p. ej. tras borrar)
+    private BarraEstado barra;
 
     // StreamManagerClient solo admite una descarga a la vez (usa un único outputStream)
     private boolean descargaEnCurso = false;
+    private boolean subidaEnCurso = false;
 
     public AccionesArchivo(Component padre, Runnable alCambiar) {
         this.padre = padre;
         this.alCambiar = alCambiar;
     }
 
+    public void setBarraEstado(BarraEstado barra) {
+        this.barra = barra;
+    }
+
+
+    public void seleccionarYSubir() {
+
+        JFileChooser selector = new JFileChooser();
+        selector.setDialogTitle("Selecciona los archivos que quieres cifrar y subir");
+        selector.setMultiSelectionEnabled(true);
+        selector.setFileSelectionMode(JFileChooser.FILES_ONLY);
+        selector.setApproveButtonText("Cifrar y subir");
+
+        if (selector.showOpenDialog(padre) != JFileChooser.APPROVE_OPTION) {
+            return; // ha cancelado
+        }
+        subir(Arrays.asList(selector.getSelectedFiles()));
+    }
+
+    public void subir(List<File> seleccion) {
+
+        if (subidaEnCurso || descargaEnCurso) {
+            mostrarInfo("Espera a que termine la transferencia en curso.", "Subir");
+            return;
+        }
+
+        List<Path> archivos = new ArrayList<>();
+        int carpetas = 0;
+        for (File f : seleccion) {
+            if (f.isFile()) archivos.add(f.toPath());
+            else carpetas++;
+        }
+        if (archivos.isEmpty()) {
+            mostrarError("Las carpetas no se pueden subir: selecciona archivos.", "Subir");
+            return;
+        }
+
+        subidaEnCurso = true;
+
+        new SwingWorker<List<String>, Object[]>() {
+
+            private int correctos = 0;
+
+            @Override
+            protected List<String> doInBackground() {
+                List<String> fallidos = new ArrayList<>();
+                for (int i = 0; i < archivos.size(); i++) {
+                    Path ruta = archivos.get(i);
+                    String nombre = ruta.getFileName().toString();
+                    String prefijo = archivos.size() > 1 ? "(" + (i + 1) + "/" + archivos.size() + ") " : "";
+                    publish(new Object[]{prefijo + "Cifrando y subiendo «" + nombre + "»...", 0});
+
+                    String fileId = StreamManagerClient.Upload(ruta, nombre, (hechos, total) ->
+                            publish(new Object[]{prefijo + "Cifrando y subiendo «" + nombre + "»...",
+                                    total == 0 ? 100 : (int) (hechos * 100 / total)}));
+
+                    if (fileId == null) fallidos.add(nombre);
+                    else correctos++;
+                }
+                return fallidos;
+            }
+
+            @Override
+            protected void process(List<Object[]> avisos) {
+                Object[] ultimo = avisos.get(avisos.size() - 1);
+                progreso((String) ultimo[0], (Integer) ultimo[1]);
+            }
+
+            @Override
+            protected void done() {
+                subidaEnCurso = false;
+                try {
+                    List<String> fallidos = get();
+                    alCambiar.run();
+                    if (fallidos.isEmpty()) {
+                        exito(correctos == 1
+                                ? "Archivo cifrado, firmado y subido correctamente."
+                                : correctos + " archivos cifrados, firmados y subidos correctamente.", null, null);
+                    } else {
+                        mostrarError("No se pudo subir: " + String.join(", ", fallidos)
+                                + ".\nComprueba la conexión con el servidor.", "Error al subir");
+                    }
+                } catch (Exception ex) {
+                    mostrarError(mensajeDeError(ex), "Error al subir");
+                }
+            }
+
+        }.execute();
+
+        if (carpetas > 0) {
+            mostrarInfo("Se han ignorado " + carpetas + " carpeta(s): solo se pueden subir archivos.", "Subir");
+        }
+    }
+
     /* ============================ DESCARGAR ============================ */
 
     public void descargar(ArchivoInfo archivo) {
 
-        if (descargaEnCurso) {
-            mostrarInfo("Ya hay una descarga en curso. Espera a que termine.", "Descargar");
+        if (descargaEnCurso || subidaEnCurso) {
+            mostrarInfo("Ya hay una transferencia en curso. Espera a que termine.", "Descargar");
             return;
         }
 
@@ -81,11 +181,17 @@ public class AccionesArchivo {
         // 3. Descarga + descifrado en segundo plano.
         //    StreamManagerClient.Download pide los metadatos, descifra la clave AES
         //    con nuestra clave privada RSA y va descifrando bloque a bloque.
-        new SwingWorker<Path, Void>() {
+        new SwingWorker<Path, Integer>() {
 
             @Override
             protected Path doInBackground() {
-                return StreamManagerClient.Download(archivo.id(), carpeta);
+                return StreamManagerClient.Download(archivo.id(), carpeta, (hechos, total) ->
+                        publish(total == 0 ? 100 : (int) (hechos * 100 / total)));
+            }
+
+            @Override
+            protected void process(List<Integer> avisos) {
+                progreso("Descargando y descifrando «" + archivo.nombre() + "»...", avisos.get(avisos.size() - 1));
             }
 
             @Override
@@ -95,21 +201,16 @@ public class AccionesArchivo {
                     Path destino = get();
 
                     if (destino == null) { // Download devuelve null si algo falla
-                        mostrarError("No se pudo descargar \"" + archivo.nombre() + "\".", "Error al descargar");
+                        String motivo = StreamManagerClient.getUltimoError();
+                        mostrarError("No se pudo descargar \"" + archivo.nombre() + "\"."
+                                + (motivo != null ? "\n" + motivo : ""), "Error al descargar");
                         return;
                     }
 
-                    Object[] opciones = {"Abrir", "Cerrar"};
-                    int r = JOptionPane.showOptionDialog(
-                            padre,
-                            "Archivo descargado en:\n" + destino.toAbsolutePath(),
-                            "Descarga completada",
-                            JOptionPane.DEFAULT_OPTION,
-                            JOptionPane.INFORMATION_MESSAGE,
-                            null, opciones, opciones[0]
-                    );
-
-                    if (r == 0) abrirArchivo(destino);
+                    String firma = StreamManagerClient.isUltimaFirmaVerificada()
+                            ? "Firma digital de " + (archivo.propietario().equals(SessionManager.getUserName()) ? "tu cuenta" : archivo.propietario()) + " verificada."
+                            : "El archivo no tiene firma digital.";
+                    exito("Descargado en " + destino.toAbsolutePath() + "\n" + firma, "Abrir", () -> abrirArchivo(destino));
 
                 } catch (Exception ex) {
                     mostrarError(mensajeDeError(ex), "Error al descargar");
@@ -143,6 +244,7 @@ public class AccionesArchivo {
         }
 
         final String usuarioDestino = destino;
+        progreso("Compartiendo «" + archivo.nombre() + "» con " + usuarioDestino + "...", -1);
 
         new SwingWorker<Void, Void>() {
 
@@ -184,10 +286,12 @@ public class AccionesArchivo {
             protected void done() {
                 try {
                     get(); // si hubo una excepción en doInBackground, salta aquí
-                    mostrarInfo("\"" + archivo.nombre() + "\" se ha compartido con " + usuarioDestino + ".",
-                            "Archivo compartido");
+                    exito("«" + archivo.nombre() + "» se ha compartido con " + usuarioDestino + ".", null, null);
                 } catch (Exception ex) {
-                    mostrarError(mensajeDeError(ex), "Error al compartir");
+                    String msg = mensajeDeError(ex);
+                    if (msg.contains("Usuario no encontrado")) msg = "El usuario «" + usuarioDestino + "» no existe.";
+                    else if (msg.contains("No se pudo compartir")) msg = usuarioDestino + " ya tiene acceso a este archivo.";
+                    mostrarError(msg, "Error al compartir");
                 }
             }
 
@@ -200,7 +304,9 @@ public class AccionesArchivo {
 
         int r = JOptionPane.showConfirmDialog(
                 padre,
-                "¿Seguro que quieres eliminar \"" + archivo.nombre() + "\"?\nEsta acción no se puede deshacer.",
+                "¿Seguro que quieres eliminar \"" + archivo.nombre() + "\"?\n"
+                        + "También dejará de estar disponible para los usuarios con los que lo compartiste.\n"
+                        + "Esta acción no se puede deshacer.",
                 "Eliminar archivo",
                 JOptionPane.YES_NO_OPTION,
                 JOptionPane.WARNING_MESSAGE
@@ -221,6 +327,7 @@ public class AccionesArchivo {
                 try {
                     get();
                     alCambiar.run(); // recargamos la lista para que desaparezca
+                    exito("«" + archivo.nombre() + "» eliminado.", null, null);
                 } catch (Exception ex) {
                     mostrarError(mensajeDeError(ex), "Error al eliminar");
                 }
@@ -245,27 +352,20 @@ public class AccionesArchivo {
      * Aquí buscamos ese JSON para enseñar al usuario solo el mensaje del servidor.
      */
     private String mensajeDeError(Exception ex) {
-        Throwable t = ex;
-        while (t != null) {
-            String msg = t.getMessage();
-            if (msg != null) {
-                int i = msg.indexOf('{');
-                if (i >= 0) {
-                    try {
-                        String error = new JSONObject(msg.substring(i)).optString("error", null);
-                        if (error != null) return error;
-                    } catch (Exception ignored) {}
-                }
-                if (msg.contains("ConnectException")) {
-                    return "No se pudo conectar con el servidor.\n¿Está arrancado?";
-                }
-            }
-            t = t.getCause();
-        }
-        return "Ha ocurrido un error inesperado.";
+        return ApiClient.MensajeError(ex);
+    }
+
+    private void progreso(String mensaje, int porcentaje) {
+        if (barra != null) barra.progreso(mensaje, porcentaje);
+    }
+
+    private void exito(String mensaje, String accion, Runnable alAccion) {
+        if (barra != null) barra.exito(mensaje, accion, alAccion);
+        else mostrarInfo(mensaje, "Hecho");
     }
 
     private void mostrarError(String mensaje, String titulo) {
+        if (barra != null) barra.ocultar();
         JOptionPane.showMessageDialog(padre, mensaje, titulo, JOptionPane.ERROR_MESSAGE);
     }
 

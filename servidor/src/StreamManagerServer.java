@@ -75,6 +75,39 @@ public class StreamManagerServer
         }
     }
 
+    public static boolean ReciveChunk(String uploadId, InputStream data, long maxBytes)
+    {
+        OutputStream out = streamsActivos.get(uploadId);
+        if (out == null || data == null)
+            return false;
+
+        try
+        {
+            synchronized (out)
+            {
+                byte[] buffer = new byte[BUFFER_SIZE];
+                long total = 0;
+                int leidos;
+                while ((leidos = data.read(buffer)) != -1)
+                {
+                    total += leidos;
+                    if (total > maxBytes)
+                    {
+                        System.err.println("[StreamManagerServer] Bloque demasiado grande en " + uploadId);
+                        return false;
+                    }
+                    out.write(buffer, 0, leidos);
+                }
+            }
+            return true;
+        }
+        catch (IOException e)
+        {
+            System.err.println("[StreamManagerServer] Error en ReciveChunk: " + e.getMessage());
+            return false;
+        }
+    }
+
     // Vuelca y cierra el OutputStream al finalizar la subida
     public static boolean ReciveEnd(String uploadId)
     {

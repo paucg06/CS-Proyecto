@@ -20,5 +20,6 @@ public class Main
         PasswordManager.ComprobarConfiguracion();
         JWTManager.ComprobarConfiguracion();
         RefreshTokenManager.ComprobarConfiguracion();
+        TOTPManager.ComprobarConfiguracion();
     }
 }

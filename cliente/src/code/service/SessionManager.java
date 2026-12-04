@@ -1,7 +1,9 @@
 package service;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Base64;
 
 import org.json.JSONObject;
 
@@ -15,6 +17,7 @@ public class SessionManager
     private static String jwtAlmacenado;
     private static String refreshToken;
     private static long exp = -1;
+    private static boolean dosFactores = false;
 
     //Getters
     
@@ -33,6 +36,16 @@ public class SessionManager
         return publicKey;
     }
 
+    public static boolean isDosFactores()
+    {
+        return dosFactores;
+    }
+
+    public static void setDosFactores(boolean activo)
+    {
+        dosFactores = activo;
+    }
+
     public static boolean Login(String userName, PrivateKey privateKey, PublicKey publicKey, String refreshToken)
     {
         if(userName != null && !userName.isBlank() && privateKey != null && publicKey != null && refreshToken != null && !refreshToken.isBlank() && Logout())
@@ -41,7 +54,7 @@ public class SessionManager
             SessionManager.privateKey = privateKey;
             SessionManager.publicKey = publicKey;
             SessionManager.refreshToken = refreshToken;
-            AskJWT();
+            jwtAlmacenado = ApiClient.getJwtToken();
             UpdateExp();
             return true;
         } else
@@ -55,11 +68,20 @@ public class SessionManager
             userName = null;
             exp = -1;
             if(privateKey != null)
-                privateKey.destroy();
+            {
+                try
+                {
+                    privateKey.destroy();
+                }
+                catch (javax.security.auth.DestroyFailedException ignored)
+                {
+                }
+            }
             privateKey = null;
             publicKey = null;
             jwtAlmacenado = null;
             refreshToken = null;
+            dosFactores = false;
             return true;
         }
         catch (Exception e)
@@ -77,11 +99,13 @@ public class SessionManager
         return now > exp ? AskJWT() : jwtAlmacenado;
     }
 
-    // TODO: Implementar cuando este la comunicacion https
     private static String AskJWT()
     {
+        ApiClient.Refresh();
+        jwtAlmacenado = ApiClient.getJwtToken();
+        refreshToken = ApiClient.getRefreshToken();
         UpdateExp();
-        return null;
+        return jwtAlmacenado;
     }
 
 
@@ -99,7 +123,7 @@ public class SessionManager
             if (partes.length != 3)
                 throw new IllegalArgumentException("Formato de JWT inválido");
 
-            JSONObject payload = new JSONObject(partes[1]);
+            JSONObject payload = new JSONObject(new String(Base64.getUrlDecoder().decode(partes[1]), StandardCharsets.UTF_8));
             exp = payload.getLong("exp");
         }
         return exp;
