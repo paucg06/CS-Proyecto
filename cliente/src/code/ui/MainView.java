@@ -18,10 +18,18 @@ public class MainView extends JPanel {
     private Topbar barraSuperior;
     private JPanel listaArchivos; // se rellena con mostrarArchivos()
 
+    // Lo que hay que hacer para volver a pedir la lista al servidor (lo pone Prueba)
+    private Runnable alRecargar = () -> {};
+
+    // Descargar / compartir / eliminar. Al cambiar algo, recarga la lista.
+    private final AccionesArchivo acciones = new AccionesArchivo(this, () -> alRecargar.run());
+
     private final Color FONDO = new Color(248, 249, 250);
     private final Color TEXTO = new Color(32, 33, 36);
     private final Color GRIS = new Color(95, 99, 104);
     private final Color BORDE = new Color(218, 220, 224);
+    private final Color AZUL = new Color(26, 115, 232);
+    private final Color ROJO = new Color(217, 48, 37);
 
     public MainView(Runnable alCerrarSesion) {
 
@@ -58,7 +66,7 @@ public class MainView extends JPanel {
     public void mostrarArchivos(List<ArchivoInfo> archivos, String usuarioActual) {
 
         listaArchivos.removeAll();
-        listaArchivos.add(crearFilaArchivo("Nombre", "Propietario", "Modificado", "Tamaño", true));
+        listaArchivos.add(crearCabecera());
 
         if (archivos.isEmpty()) {
             JLabel vacio = new JLabel("No tienes archivos todavía.");
@@ -68,12 +76,17 @@ public class MainView extends JPanel {
         }
 
         for (ArchivoInfo a : archivos) {
-            String propietario = a.propietario().equals(usuarioActual) ? "Yo" : a.propietario();
-            listaArchivos.add(crearFilaArchivo("📄  " + a.nombre(), propietario, "—", "—", false));
+            boolean esMio = a.propietario().equals(usuarioActual);
+            listaArchivos.add(crearFilaArchivo(a, esMio));
         }
 
         listaArchivos.revalidate();
         listaArchivos.repaint();
+    }
+
+    // Prueba nos dice cómo recargar la lista (p. ej. después de eliminar un archivo)
+    public void setAlRecargar(Runnable alRecargar) {
+        this.alRecargar = alRecargar;
     }
 
     // CAMBIAR SECCIÓN
@@ -256,98 +269,148 @@ public class MainView extends JPanel {
         listaArchivos.setBackground(Color.WHITE);
         listaArchivos.setBorder(BorderFactory.createLineBorder(BORDE));
 
-        listaArchivos.add(crearFilaArchivo("Nombre", "Propietario", "Modificado", "Tamaño", true));
+        listaArchivos.add(crearCabecera());
 
         return listaArchivos;
     }
 
-    // FILAS DE ARCHIVOS
-    private JPanel crearFilaArchivo(
-            String nombre,
-            String propietario,
-            String fecha,
-            String tamano,
-            boolean cabecera
-    ) {
+    // ANCHO DE LA COLUMNA DE ACCIONES (igual en cabecera y filas para que cuadren)
+    private static final int ANCHO_ACCIONES = 330;
 
-        JPanel fila = new JPanel(new GridLayout(1, 4));
-        fila.setBackground(cabecera
-                ? new Color(248, 249, 250)
-                : Color.WHITE);
+    // CABECERA DE LA LISTA
+    private JPanel crearCabecera() {
 
-        fila.setBorder(BorderFactory.createMatteBorder(
-                0, 0, 1, 0, BORDE
-        ));
-
-        JLabel archivo = new JLabel(nombre);
-        JLabel dueno = new JLabel(propietario);
-        JLabel modificado = new JLabel(fecha);
-        JLabel peso = new JLabel(tamano);
-
-        JLabel[] etiquetas = {
-                archivo, dueno, modificado, peso
-        };
-
-        for (JLabel etiqueta : etiquetas) {
-
-            etiqueta.setFont(new Font(
-                    "SansSerif",
-                    cabecera ? Font.BOLD : Font.PLAIN,
-                    12
-            ));
-
-            etiqueta.setForeground(cabecera ? GRIS : TEXTO);
-
-            etiqueta.setBorder(new EmptyBorder(13, 12, 13, 5));
-
-            fila.add(etiqueta);
-        }
-
-        if (!cabecera) {
-
-            fila.setCursor(new Cursor(Cursor.HAND_CURSOR));
-
-            fila.addMouseListener(new MouseAdapter() {
-
-                @Override
-                public void mouseClicked(MouseEvent e) {
-
-                    if (SwingUtilities.isRightMouseButton(e)) {
-
-                        JPopupMenu menu = new JPopupMenu();
-
-                        JMenuItem abrir = new JMenuItem("Abrir");
-                        JMenuItem descargar = new JMenuItem("Descargar");
-                        JMenuItem compartir = new JMenuItem("Compartir");
-                        JMenuItem eliminar = new JMenuItem("Eliminar");
-
-                        abrir.addActionListener(ev ->
-                                System.out.println("Abrir: " + nombre));
-
-                        descargar.addActionListener(ev ->
-                                System.out.println("Descargar: " + nombre));
-
-                        compartir.addActionListener(ev ->
-                                System.out.println("Compartir: " + nombre));
-
-                        eliminar.addActionListener(ev ->
-                                System.out.println("Eliminar: " + nombre));
-
-                        menu.add(abrir);
-                        menu.add(descargar);
-                        menu.add(compartir);
-                        menu.addSeparator();
-                        menu.add(eliminar);
-
-                        menu.show(fila, e.getX(), e.getY());
-                    }
-                }
-            });
-        }
-
+        JPanel fila = new JPanel(new BorderLayout());
+        fila.setBackground(FONDO);
+        fila.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, BORDE));
         fila.setPreferredSize(new Dimension(0, 45));
 
+        JPanel columnas = new JPanel(new GridLayout(1, 2));
+        columnas.setOpaque(false);
+        columnas.add(crearCelda("Nombre", true));
+        columnas.add(crearCelda("Propietario", true));
+
+        JLabel acciones = crearCelda("Acciones", true);
+        acciones.setPreferredSize(new Dimension(ANCHO_ACCIONES, 0));
+
+        fila.add(columnas, BorderLayout.CENTER);
+        fila.add(acciones, BorderLayout.EAST);
+
         return fila;
+    }
+
+    // FILA DE UN ARCHIVO:  [ nombre | propietario ]  [Descargar] [Compartir] [Eliminar]
+    private JPanel crearFilaArchivo(ArchivoInfo archivo, boolean esMio) {
+
+        JPanel fila = new JPanel(new BorderLayout());
+        fila.setBackground(Color.WHITE);
+        fila.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, BORDE));
+        fila.setPreferredSize(new Dimension(0, 45));
+
+        // Columnas de texto
+        JPanel columnas = new JPanel(new GridLayout(1, 2));
+        columnas.setOpaque(false);
+        columnas.add(crearCelda("📄  " + archivo.nombre(), false));
+        columnas.add(crearCelda(esMio ? "Yo" : archivo.propietario(), false));
+
+        // Botones de acción
+        JButton descargar = crearBotonAccion("Descargar", AZUL);
+        JButton compartir = crearBotonAccion("Compartir", AZUL);
+        JButton eliminar  = crearBotonAccion("Eliminar", ROJO);
+
+        descargar.addActionListener(e -> acciones.descargar(archivo));
+        compartir.addActionListener(e -> acciones.compartir(archivo));
+        eliminar.addActionListener(e -> acciones.eliminar(archivo));
+
+        // Solo el propietario puede compartir o borrar (el servidor también lo comprueba,
+        // pero así el usuario lo ve antes de intentarlo).
+        if (!esMio) {
+            compartir.setEnabled(false);
+            eliminar.setEnabled(false);
+            compartir.setToolTipText("Solo el propietario puede compartir este archivo");
+            eliminar.setToolTipText("Solo el propietario puede eliminar este archivo");
+        }
+
+        JPanel panelBotones = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 8));
+        panelBotones.setOpaque(false);
+        panelBotones.setPreferredSize(new Dimension(ANCHO_ACCIONES, 45));
+        panelBotones.add(descargar);
+        panelBotones.add(compartir);
+        panelBotones.add(eliminar);
+
+        fila.add(columnas, BorderLayout.CENTER);
+        fila.add(panelBotones, BorderLayout.EAST);
+
+        // Efecto hover + menú con clic derecho (mismas acciones que los botones)
+        fila.addMouseListener(new MouseAdapter() {
+
+            @Override
+            public void mouseEntered(MouseEvent e) {
+                fila.setBackground(new Color(245, 248, 252));
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                fila.setBackground(Color.WHITE);
+            }
+
+            @Override
+            public void mouseClicked(MouseEvent e) {
+
+                if (SwingUtilities.isRightMouseButton(e)) {
+
+                    JPopupMenu menu = new JPopupMenu();
+
+                    JMenuItem itemDescargar = new JMenuItem("Descargar");
+                    JMenuItem itemCompartir = new JMenuItem("Compartir");
+                    JMenuItem itemEliminar  = new JMenuItem("Eliminar");
+
+                    itemDescargar.addActionListener(ev -> acciones.descargar(archivo));
+                    itemCompartir.addActionListener(ev -> acciones.compartir(archivo));
+                    itemEliminar.addActionListener(ev -> acciones.eliminar(archivo));
+
+                    itemCompartir.setEnabled(esMio);
+                    itemEliminar.setEnabled(esMio);
+
+                    menu.add(itemDescargar);
+                    menu.add(itemCompartir);
+                    menu.addSeparator();
+                    menu.add(itemEliminar);
+
+                    menu.show(fila, e.getX(), e.getY());
+                }
+            }
+        });
+
+        return fila;
+    }
+
+    // CELDA DE TEXTO (cabecera o fila normal)
+    private JLabel crearCelda(String texto, boolean cabecera) {
+
+        JLabel etiqueta = new JLabel(texto);
+        etiqueta.setFont(new Font("SansSerif", cabecera ? Font.BOLD : Font.PLAIN, 12));
+        etiqueta.setForeground(cabecera ? GRIS : TEXTO);
+        etiqueta.setBorder(new EmptyBorder(13, 12, 13, 5));
+
+        return etiqueta;
+    }
+
+    // BOTÓN PEQUEÑO DE ACCIÓN
+    private JButton crearBotonAccion(String texto, Color color) {
+
+        JButton boton = new JButton(texto);
+        boton.setFont(new Font("SansSerif", Font.PLAIN, 12));
+        boton.setForeground(color);
+        boton.setBackground(Color.WHITE);
+        boton.setFocusPainted(false);
+        boton.setCursor(new Cursor(Cursor.HAND_CURSOR));
+        boton.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDE),
+                new EmptyBorder(4, 10, 4, 10)
+        ));
+
+        return boton;
     }
 
     // PANELES TEMPORALES

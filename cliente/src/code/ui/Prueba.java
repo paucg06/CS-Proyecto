@@ -26,6 +26,9 @@ import service.ArchivoInfo;
 import service.SessionManager;
 
 public class Prueba {
+
+    private static final int IV_LENGTH = 12; // AES-GCM usa IV de 12 bytes
+
     public static void main(String[] args) {
 
         JFrame ventana = new JFrame("Prueba");
@@ -35,6 +38,9 @@ public class Prueba {
 
         // Se crea antes que el login porque el login necesita pasarle los archivos
         MainView mainView = new MainView(() -> cartas.show(contenedor, "LOGIN"));
+
+        // Cuando MainView necesite refrescar la lista (p. ej. tras eliminar), vuelve a pedirla
+        mainView.setAlRecargar(() -> cargarArchivos(mainView, ventana));
 
         // ===================== LOGIN =====================
         contenedor.add(new LoginView(
@@ -59,8 +65,12 @@ public class Prueba {
 
                             // 2. Sacar los datos de la respuesta (vienen en Base64)
                             byte[] publicKeyBytes = Base64.getDecoder().decode(ApiClient.extraerCampo(respuesta, "publicKey"));
-                            byte[] privateKeyEnc = Base64.getDecoder().decode(ApiClient.extraerCampo(respuesta, "privateKeyEnc"));
-                            byte[] iv = Base64.getDecoder().decode(ApiClient.extraerCampo(respuesta, "iv"));
+                            byte[] paquete = Base64.getDecoder().decode(ApiClient.extraerCampo(respuesta, "privateKeyEnc"));
+
+                            // El servidor no guarda el IV aparte: en el registro lo pegamos delante
+                            // de la clave cifrada -> paquete = [12 bytes IV][clave privada cifrada]
+                            byte[] iv = Arrays.copyOfRange(paquete, 0, IV_LENGTH);
+                            byte[] privateKeyEnc = Arrays.copyOfRange(paquete, IV_LENGTH, paquete.length);
 
                             // 3. Descifrar la clave privada con la segunda mitad
                             byte[] privateKeyBytes = AES.Decode(privateKeyEnc, partes[1], iv);
@@ -120,21 +130,26 @@ public class Prueba {
                             KeyPair claves = RSA.GenerarParDeClaves();
 
                             // 2. Cifrar la clave privada con la segunda mitad
-                            byte[] iv = RandKeyGenerator.GenKey(12);
+                            byte[] iv = RandKeyGenerator.GenKey(IV_LENGTH);
                             byte[] privateKeyBytes = claves.getPrivate().getEncoded();
                             byte[] privateKeyEnc = AES.Encode(privateKeyBytes, partes[1], iv);
                             Arrays.fill(privateKeyBytes, (byte) 0);
                             Arrays.fill(partes[1], (byte) 0);
 
-                            // 3. Enviarlo todo en Base64
+                            // El IV no es secreto pero hace falta para descifrar. Como la API no tiene
+                            // campo "iv", lo pegamos delante: paquete = [12 bytes IV][clave privada cifrada]
+                            // (es el mismo formato que usa StreamManagerClient con cada bloque)
+                            byte[] paquete = new byte[IV_LENGTH + privateKeyEnc.length];
+                            System.arraycopy(iv, 0, paquete, 0, IV_LENGTH);
+                            System.arraycopy(privateKeyEnc, 0, paquete, IV_LENGTH, privateKeyEnc.length);
+
+                            // 3. Enviarlo todo en Base64 (el salt lo genera el servidor)
                             Base64.Encoder b64 = Base64.getEncoder();
                             String respuesta = ApiClient.Register(
                                     usuario,
                                     b64.encodeToString(partes[0]),                       // authSecret
                                     b64.encodeToString(claves.getPublic().getEncoded()), // clave pública
-                                    b64.encodeToString(privateKeyEnc),                   // clave privada cifrada
-                                    "",                                                  // salt (pendiente)
-                                    b64.encodeToString(iv)
+                                    b64.encodeToString(paquete)                          // IV + clave privada cifrada
                             );
 
                             // 4. null si fue bien; si no, el mensaje de error del servidor
