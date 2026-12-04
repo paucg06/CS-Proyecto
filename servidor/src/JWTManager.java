@@ -71,7 +71,7 @@ public class JWTManager {
             throw new Exception("No se ha podido leer la clave secreta del entorno");
     }
 
-    private static Claims GetClaims(String token) {
+    public static Claims GetClaims(String token) {
         try {
             if (token == null || token.isBlank()) return null;
 

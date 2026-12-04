@@ -66,7 +66,6 @@ public class ServerDb
     private static void migrar()
     {
         String[][] columnas = {
-            {"USUARIO", "Salt_Cliente", "TEXT"},
             {"USUARIO", "TOTP_Secret", "TEXT"},
             {"USUARIO", "TOTP_Activo", "INTEGER NOT NULL DEFAULT 0"},
             {"ARCHIVO", "Firma", "TEXT"},
@@ -106,12 +105,12 @@ public class ServerDb
 
     public static boolean registrarUsuario(String username, String passwordHash,
                                            String publicKey, String privateKeyEnc,
-                                           String salt, String saltCliente)
+                                           String salt)
     {
         if(existeUsuario(username))
             return false;
-        String sql = "INSERT INTO USUARIO (Username, Password, Public_Key, Private_Key, Salt_de_Login, Salt_Cliente)" +
-                     " VALUES (?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO USUARIO (Username, Password, Public_Key, Private_Key, Salt_de_Login)" +
+                     " VALUES (?, ?, ?, ?, ?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql))
         {
@@ -120,7 +119,6 @@ public class ServerDb
             ps.setString(3, publicKey);
             ps.setString(4, privateKeyEnc);
             ps.setString(5, salt);
-            ps.setString(6, saltCliente);
             ps.executeUpdate();
             return true;
         }
@@ -234,28 +232,6 @@ public class ServerDb
         catch (SQLException e)
         {
             System.err.println("[ServerDb] Error al obtener clave pública: " + e.getMessage());
-        }
-        return null;
-    }
-
-    public static String obtenerSaltCliente(String username)
-    {
-        String sql = "SELECT Salt_Cliente FROM USUARIO WHERE Username = ?";
-        try (Connection conn = getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql))
-        {
-            ps.setString(1, username);
-            try (ResultSet rs = ps.executeQuery())
-            {
-                if (rs.next())
-                {
-                    return rs.getString("Salt_Cliente");
-                }
-            }
-        }
-        catch (SQLException e)
-        {
-            System.err.println("[ServerDb] Error al obtener salt del cliente: " + e.getMessage());
         }
         return null;
     }

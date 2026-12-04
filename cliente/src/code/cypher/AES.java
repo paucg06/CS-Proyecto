@@ -59,34 +59,4 @@ public class AES
             throw new IllegalStateException("Error inesperado en el descifrado AES", e);
         }
     }
-
-    public static byte[] Encode(byte[] archivo, byte[] key, byte[] iv, byte[] aad)
-    {
-        try
-        {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, iv));
-            if (aad != null)
-                cipher.updateAAD(aad);
-            return cipher.doFinal(archivo);
-        } catch (Exception e)
-        {
-            throw new IllegalStateException("Error inesperado en el cifrado AES", e);
-        }
-    }
-
-    public static byte[] Decode(byte[] encArchivo, byte[] key, byte[] iv, byte[] aad)
-    {
-        try
-        {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, iv));
-            if (aad != null)
-                cipher.updateAAD(aad);
-            return cipher.doFinal(encArchivo);
-        } catch (Exception e)
-        {
-            throw new IllegalStateException("Error inesperado en el descifrado AES (datos alterados o clave incorrecta)", e);
-        }
-    }
 }

@@ -1,9 +1,11 @@
 package service;
+import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
 import java.security.PublicKey;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
+
+import javax.security.auth.DestroyFailedException;
 
 import org.json.JSONObject;
 
@@ -11,7 +13,7 @@ public class SessionManager
 {
     private static String userName;
 
-    private static PrivateKey privateKey;
+    private static PrivateKey privateKey = null;
     private static PublicKey publicKey;
 
     private static String jwtAlmacenado;
@@ -36,6 +38,11 @@ public class SessionManager
         return publicKey;
     }
 
+    public static String getRefreshToken()
+    {
+        return refreshToken;
+    }
+
     public static boolean isDosFactores()
     {
         return dosFactores;
@@ -46,15 +53,24 @@ public class SessionManager
         dosFactores = activo;
     }
 
-    public static boolean Login(String userName, PrivateKey privateKey, PublicKey publicKey, String refreshToken)
+    // Sesión mínima temporal (p. ej. activar 2FA justo tras el registro)
+    public static void setTemporalSession(String userName, String refreshToken, String jwt)
     {
-        if(userName != null && !userName.isBlank() && privateKey != null && publicKey != null && refreshToken != null && !refreshToken.isBlank() && Logout())
+        SessionManager.userName = userName;
+        SessionManager.refreshToken = refreshToken;
+        SessionManager.jwtAlmacenado = jwt;
+        UpdateExp();
+    }
+
+    public static boolean Login(String userName, PrivateKey privateKey, PublicKey publicKey, String refreshToken, String jwt)
+    {
+        if(userName != null && !userName.isBlank() && privateKey != null && publicKey != null && refreshToken != null && !refreshToken.isBlank() && jwt != null && !jwt.isBlank() && Logout())
         {
             SessionManager.userName = userName;
             SessionManager.privateKey = privateKey;
             SessionManager.publicKey = publicKey;
             SessionManager.refreshToken = refreshToken;
-            jwtAlmacenado = ApiClient.getJwtToken();
+            jwtAlmacenado = jwt;
             UpdateExp();
             return true;
         } else
@@ -67,28 +83,17 @@ public class SessionManager
         {
             userName = null;
             exp = -1;
-            if(privateKey != null)
-            {
-                try
-                {
-                    privateKey.destroy();
-                }
-                catch (javax.security.auth.DestroyFailedException ignored)
-                {
-                }
-            }
-            privateKey = null;
             publicKey = null;
             jwtAlmacenado = null;
             refreshToken = null;
             dosFactores = false;
-            return true;
+            if(privateKey != null)
+                privateKey.destroy();
+            privateKey = null;
         }
-        catch (Exception e)
-        {
-            System.err.println("Error en la destruccion de informacion del logout" + e);
-            return false;
-        }
+        catch (DestroyFailedException ignored){}
+        privateKey = null;
+        return true;
     }
 
     public static String GetJWT()
@@ -101,11 +106,13 @@ public class SessionManager
 
     private static String AskJWT()
     {
-        ApiClient.Refresh();
-        jwtAlmacenado = ApiClient.getJwtToken();
-        refreshToken = ApiClient.getRefreshToken();
-        UpdateExp();
-        return jwtAlmacenado;
+        jwtAlmacenado = ApiClient.Refresh(refreshToken, userName);
+        if (jwtAlmacenado != null && !jwtAlmacenado.isBlank())
+        {
+            UpdateExp();
+            return jwtAlmacenado;   
+        }
+        return null;
     }
 
 

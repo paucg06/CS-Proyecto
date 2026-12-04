@@ -6,8 +6,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.Base64;
 
 import org.json.JSONObject;
 
@@ -16,42 +14,15 @@ public class ApiClient
     private static final String BASE_URL = "http://localhost:8080/api";
     private static final HttpClient client = HttpClient.newHttpClient();
 
-    //Token corto (10 min) funciona dentro de Authorization
-    private static String jwtToken = null;
-
-    //Token largo (7 dias) pide el nuevo JWT
-    private static String refreshToken = null;
-
-    private static String currentUser = null;
-
-
-    /* GESTION DE TOKENS */
-    public static String getJwtToken()
+    private static String bearer()
     {
-        return jwtToken;
-    }
-
-    public static String getRefreshToken()
-    {
-        return refreshToken;
-    }
-
-    public static String getCurrentUser()
-    {
-        return currentUser;
-    }
-
-    public static void clearSession()
-    {
-        jwtToken = null;
-        refreshToken = null;
-        currentUser = null;
+        return "Bearer " + SessionManager.GetJWT();
     }
 
     /* AUTENTICACION */
 
     //Crear un USUARIO (POST)
-    public static String Register(String username, String authSecret, String publicKey, String privateKeyEnc, String clientSalt)
+    public static String Register(String username, String authSecret, String publicKey, String privateKeyEnc)
     {
         try
         {
@@ -59,8 +30,7 @@ public class ApiClient
                 .put("username", username)
                 .put("authSecret", authSecret)
                 .put("publicKey", publicKey)
-                .put("privateKeyEnc", privateKeyEnc)
-                .put("clientSalt", clientSalt);
+                .put("privateKeyEnc", privateKeyEnc);
 
             HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/auth/register"))
@@ -68,28 +38,11 @@ public class ApiClient
                 .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
                 .build();
 
-            return enviarCrudo(req);
+            return enviar(req, true);
         }
         catch (Exception e)
         {
             throw new RuntimeException("Error en Register: " + e.getMessage(), e);
-        }
-    }
-
-    public static String GetSalt(String username)
-    {
-        try
-        {
-            HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(BASE_URL + "/auth/salt?username=" + encUrl(username)))
-                .GET()
-                .build();
-
-            return extraerCampo(enviar(req), "salt");
-        }
-        catch (Exception e)
-        {
-            throw new RuntimeException("Error en GetSalt: " + e.getMessage(), e);
         }
     }
 
@@ -115,19 +68,7 @@ public class ApiClient
                 .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
                 .build();
 
-            String respuesta = enviarCrudo(req);
-
-            String jwt = extraerCampo(respuesta, "jwt");
-            String refresh = extraerCampo(respuesta, "refreshToken");
-
-            if(jwt != null && !jwt.isEmpty())
-            {
-                jwtToken = jwt;
-                refreshToken = refresh;
-                currentUser = username;
-            }
-
-            return respuesta;
+            return enviar(req, true);
         }
         catch (Exception e)
         {
@@ -136,13 +77,13 @@ public class ApiClient
     }
 
     //Pedir Nuevo JWT de API Cliente (POST)
-    public static synchronized String Refresh()
+    public static String Refresh(String refresh, String username)
     {
         try
         {
             JSONObject json = new JSONObject()
-                .put("username", currentUser)
-                .put("refreshToken", refreshToken);
+                .put("username", username)
+                .put("refreshToken", refresh);
 
             HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/auth/refresh"))
@@ -152,19 +93,7 @@ public class ApiClient
 
             String respuesta = enviar(req);
 
-            String nuevoJwt = extraerCampo(respuesta, "jwt");
-            String nuevoRefresh = extraerCampo(respuesta, "refreshToken");
-
-            if(nuevoJwt != null && !nuevoJwt.isEmpty())
-            {
-                jwtToken = nuevoJwt;
-            }
-            if(nuevoRefresh != null && !nuevoRefresh.isEmpty())
-            {
-                refreshToken = nuevoRefresh;
-            }
-
-            return respuesta;
+            return extraerCampo(respuesta, "jwt");
         }
         catch (Exception e)
         {
@@ -178,27 +107,61 @@ public class ApiClient
         try
         {
             JSONObject json = new JSONObject()
-                .put("refreshToken", refreshToken);
+                .put("refreshToken", SessionManager.getRefreshToken());
 
             HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/auth/logout"))
-                .header("Authorization", "Bearer " + jwtToken)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
                 .build();
 
-            try
-            {
                 return enviar(req);
-            }
-            finally
-            {
-                clearSession();
-            }
         }
         catch (Exception e)
         {
             throw new RuntimeException("Error en Logout: " + e.getMessage(), e);
+        }
+    }
+
+    /* DOBLE FACTOR (2FA) */
+
+    public static String Status2FA()
+    {
+        return peticion2FA("/status", null);
+    }
+
+    public static String Setup2FA()
+    {
+        return peticion2FA("/setup", new JSONObject());
+    }
+
+    public static String Confirm2FA(String code)
+    {
+        return peticion2FA("/confirm", new JSONObject().put("code", code));
+    }
+
+    public static String Disable2FA(String code)
+    {
+        return peticion2FA("/disable", new JSONObject().put("code", code));
+    }
+
+    private static String peticion2FA(String accion, JSONObject json)
+    {
+        try
+        {
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/auth/2fa" + accion))
+                .header("Authorization", bearer());
+            if(json == null)
+                b.GET();
+            else
+                b.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json.toString()));
+
+            return enviar(b.build());
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException("Error en 2FA (" + accion + "): " + e.getMessage(), e);
         }
     }
 
@@ -299,15 +262,15 @@ public class ApiClient
     {
         try
         {
-            JSONObject json = new JSONObject();
-            if(signature != null)
-                json.put("signature", signature);
+            JSONObject body = new JSONObject();
+            if(signature != null && !signature.isEmpty())
+                body.put("signature", signature);
 
             HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/files/upload/" + encUrl(uploadId) + "/complete"))
                 .header("Authorization", bearer())
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
+                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
                 .build();
 
             return enviar(req);
@@ -426,77 +389,25 @@ public class ApiClient
     }
 
 
-    public static String Status2FA()
-    {
-        return peticion2FA("/status", null);
-    }
-
-    public static String Setup2FA()
-    {
-        return peticion2FA("/setup", new JSONObject());
-    }
-
-    public static String Confirm2FA(String code)
-    {
-        return peticion2FA("/confirm", new JSONObject().put("code", code));
-    }
-
-    public static String Disable2FA(String code)
-    {
-        return peticion2FA("/disable", new JSONObject().put("code", code));
-    }
-
-    private static String peticion2FA(String accion, JSONObject json)
-    {
-        try
-        {
-            HttpRequest.Builder b = HttpRequest.newBuilder()
-                .uri(URI.create(BASE_URL + "/auth/2fa" + accion))
-                .header("Authorization", bearer());
-            if(json == null)
-                b.GET();
-            else
-                b.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json.toString()));
-
-            return enviar(b.build());
-        }
-        catch (Exception e)
-        {
-            throw new RuntimeException("Error en 2FA" + accion + ": " + e.getMessage(), e);
-        }
-    }
-
-
     /* AUXILIARES */
 
-    private static String bearer()
+    private static String enviar(HttpRequest req)
     {
-        if(jwtToken != null && refreshToken != null && segundosRestantes(jwtToken) < 30)
-        {
-            Refresh();
-        }
-        return "Bearer " + jwtToken;
+        return enviar(req, false);
     }
 
-    private static long segundosRestantes(String jwt)
+    private static String enviar(HttpRequest req, boolean permitirErrorHttp)
     {
         try
         {
-            String[] partes = jwt.split("\\.");
-            JSONObject payload = new JSONObject(new String(Base64.getUrlDecoder().decode(partes[1]), StandardCharsets.UTF_8));
-            return payload.getLong("exp") - Instant.now().getEpochSecond();
+            HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
+            if (!permitirErrorHttp && (res.statusCode() < 200 || res.statusCode() >= 300))
+                throw new RuntimeException("Error HTTP " + res.statusCode() + ": " + res.body());
+            return res.body();
         }
-        catch (Exception e)
+        catch (RuntimeException e)
         {
-            return 0;
-        }
-    }
-
-    private static String enviarCrudo(HttpRequest req)
-    {
-        try
-        {
-            return client.send(req, HttpResponse.BodyHandlers.ofString()).body();
+            throw e;
         }
         catch (Exception e)
         {
@@ -520,27 +431,10 @@ public class ApiClient
                     String error = extraerCampo(msg.substring(i), "error");
                     if (error != null) return error;
                 }
-                if (msg.contains("ConnectException") || msg.contains("Connection refused"))
-                    return "No se pudo conectar con el servidor. ¿Está arrancado?";
             }
             t = t.getCause();
         }
-        return "Ha ocurrido un error inesperado.";
-    }
-
-    private static String enviar(HttpRequest req)
-    {
-        try
-        {
-            HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
-            if (res.statusCode() < 200 || res.statusCode() >= 300)
-                throw new RuntimeException("Error HTTP " + res.statusCode() + ": " + res.body());
-            return res.body();
-        }
-        catch (Exception e)
-        {
-            throw new RuntimeException("No se pudo conectar con el servidor: " + e.getMessage(), e);
-        }
+        return ex != null && ex.getMessage() != null ? ex.getMessage() : "Error desconocido";
     }
 
     private static String encUrl(String valor)

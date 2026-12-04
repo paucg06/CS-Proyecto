@@ -4,7 +4,6 @@ import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.Map;
 import java.util.UUID;
@@ -22,9 +21,6 @@ public class ApiServer
     //Subidas en curso
     private static final Map<String, JSONObject> uploadsActivos = new ConcurrentHashMap<>();
 
-    private static final String PATRON_USUARIO = "^[A-Za-z0-9._-]{3,32}$";
-    private static final long CADUCIDAD_SUBIDA_MS = 60L * 60 * 1000;
-
     public static void Iniciar(int puerto) throws IOException
     {
         HttpServer server = HttpServer.create(new InetSocketAddress(puerto), 0);
@@ -33,7 +29,6 @@ public class ApiServer
         server.createContext("/api/auth/login", ApiServer::handleLogin);
         server.createContext("/api/auth/refresh", ApiServer::handleRefresh);
         server.createContext("/api/auth/logout", ApiServer::handleLogout);
-        server.createContext("/api/auth/salt", ApiServer::handleSalt);
         server.createContext("/api/auth/2fa", ApiServer::handle2FA);
         server.createContext("/api/users/", ApiServer::handleUsers);
         server.createContext("/api/files", ApiServer::handleFiles);
@@ -53,23 +48,10 @@ public class ApiServer
 
         String username = body.optString("username", "").trim();
         String authSecret = body.optString("authSecret", "");
-        String publicKey = body.optString("publicKey", "");
-        String privateKeyEnc = body.optString("privateKeyEnc", "");
-        String clientSalt = body.optString("clientSalt", "");
 
-        if(username.isEmpty() || authSecret.isEmpty() || publicKey.isEmpty() || privateKeyEnc.isEmpty() || clientSalt.isEmpty())
+        if(username.isEmpty() || authSecret.isEmpty())
         {
             responderError(ex, 400, "Faltan campos obligatorios");
-            return;
-        }
-        if(!username.matches(PATRON_USUARIO))
-        {
-            responderError(ex, 400, "El usuario debe tener entre 3 y 32 caracteres (letras, numeros, '.', '-' o '_')");
-            return;
-        }
-        if(!esBase64(clientSalt, 32) || !esBase64(authSecret, 16))
-        {
-            responderError(ex, 400, "Formato de credenciales no valido");
             return;
         }
         if(ServerDb.existeUsuario(username))
@@ -85,10 +67,9 @@ public class ApiServer
         boolean guardado = ServerDb.registrarUsuario(
                 username,
                 hashB64,
-                publicKey,
-                privateKeyEnc,
-                saltB64,
-                clientSalt);
+                body.optString("publicKey", ""),
+                body.optString("privateKeyEnc", ""),
+                saltB64);
 
         if(!guardado)
         {
@@ -127,28 +108,11 @@ public class ApiServer
             return;
         }
 
-        String[] totp = ServerDb.obtenerTotp(username);
-        boolean dosFactores = totp != null && "1".equals(totp[1]);
-        if(dosFactores)
+        TwoFactorService.Resultado res2fa = TwoFactorService.verificarEnLogin(username, body.optString("code", ""));
+        if(res2fa != null)
         {
-            String codigo = body.optString("code", "").trim();
-            if(codigo.isEmpty())
-            {
-                responderJson(ex, 401, new JSONObject()
-                        .put("ok", false)
-                        .put("need2fa", true)
-                        .put("error", "Introduce el codigo de verificacion"));
-                return;
-            }
-            if(!TOTPManager.ComprobarCodigo(username, TOTPManager.DescifrarSecreto(totp[0]), codigo))
-            {
-                SessionManager.registrarFallo(username);
-                responderJson(ex, 401, new JSONObject()
-                        .put("ok", false)
-                        .put("need2fa", true)
-                        .put("error", "Codigo de verificacion incorrecto o caducado"));
-                return;
-            }
+            responderJson(ex, res2fa.status(), res2fa.body());
+            return;
         }
 
         SessionManager.limpiarFallos(username);
@@ -170,7 +134,7 @@ public class ApiServer
                 .put("refreshToken", refreshToken)
                 .put("publicKey", datos[1])
                 .put("privateKeyEnc", datos[2])
-                .put("twoFactor", dosFactores));
+                .put("twoFactor", TwoFactorService.estaActivo(username)));
     }
 
     //Pedir Nuevo JWT de API Servidor (POST)
@@ -182,24 +146,14 @@ public class ApiServer
         String username = body.optString("username", "").trim();
         String refreshToken = body.optString("refreshToken", "");
 
-        boolean valido = false;
-        try
-        {
-            byte[] tokenBytes = Base64.getDecoder().decode(refreshToken);
-            valido = RefreshTokenManager.CheckRefreshToken(username, tokenBytes);
-        }
-        catch (Exception ignored) {}
-
-        if(!valido)
+        if(!RefreshTokenManager.CheckRefreshToken(username, refreshToken))
         {
             responderError(ex, 401, "Refresh token invalido o caducado");
             return;
         }
 
-        RefreshTokenManager.RevokeRefreshToken(refreshToken);
-        String nuevoRefresh = RefreshTokenManager.GenerateRefreshToken(username);
         String nuevoJwt = JWTManager.GenerateJWT(username, "USR");
-        responderJson(ex, 200, new JSONObject().put("ok", true).put("jwt", nuevoJwt).put("refreshToken", nuevoRefresh));
+        responderJson(ex, 200, new JSONObject().put("ok", true).put("jwt", nuevoJwt));
     }
 
     //Cerrar Sesion USUARIO (POST)
@@ -212,96 +166,35 @@ public class ApiServer
         responderJson(ex, 200, new JSONObject().put("ok", true).put("mensaje", "Sesion cerrada"));
     }
 
-    private static void handleSalt(HttpExchange ex) throws IOException
-    {
-        if(!"GET".equals(ex.getRequestMethod()))
-        {
-            responderError(ex, 405, "Metodo no permitido");
-            return;
-        }
-        String username = parametro(ex, "username").trim();
-        if(username.isEmpty())
-        {
-            responderError(ex, 400, "Falta el usuario");
-            return;
-        }
-        String salt = ServerDb.obtenerSaltCliente(username);
-        if(salt == null || salt.isBlank())
-            salt = PasswordManager.SaltPublica(username);
-
-        responderJson(ex, 200, new JSONObject().put("ok", true).put("salt", salt));
-    }
-
+    //Gestion de 2FA (GET /status, POST /setup, /confirm, /disable)
     private static void handle2FA(HttpExchange ex) throws IOException
     {
         String usuario = autenticar(ex);
         if(usuario == null) return;
 
         String accion = ex.getRequestURI().getPath().substring("/api/auth/2fa".length());
-        String[] totp = ServerDb.obtenerTotp(usuario);
-        if(totp == null)
-        {
-            responderError(ex, 404, "Usuario no encontrado");
-            return;
-        }
-        boolean activo = "1".equals(totp[1]);
-
+        TwoFactorService.Resultado res;
         switch(accion)
         {
             case "/status":
-                responderJson(ex, 200, new JSONObject().put("ok", true).put("enabled", activo));
-                return;
-
+                if(!"GET".equals(ex.getRequestMethod())) { responderError(ex, 405, "Metodo no permitido"); return; }
+                res = TwoFactorService.status(usuario);
+                break;
             case "/setup":
-            {
                 if(leerPostJson(ex) == null) return;
-                if(activo)
-                {
-                    responderError(ex, 409, "El doble factor ya esta activado");
-                    return;
-                }
-                byte[] secreto = TOTPManager.GenerarSecreto();
-                ServerDb.guardarTotp(usuario, TOTPManager.CifrarSecreto(secreto), false);
-                JSONObject resp = new JSONObject()
-                        .put("ok", true)
-                        .put("secret", TOTPManager.Base32(secreto))
-                        .put("uri", TOTPManager.UriConfiguracion(usuario, secreto));
-                Arrays.fill(secreto, (byte) 0);
-                responderJson(ex, 200, resp);
-                return;
-            }
-
+                res = TwoFactorService.setup(usuario);
+                break;
             case "/confirm":
             case "/disable":
-            {
                 JSONObject body = leerPostJson(ex);
                 if(body == null) return;
-                boolean confirmar = "/confirm".equals(accion);
-                if(confirmar == activo)
-                {
-                    responderError(ex, 409, confirmar ? "El doble factor ya esta activado" : "El doble factor no esta activado");
-                    return;
-                }
-                byte[] secreto = TOTPManager.DescifrarSecreto(totp[0]);
-                if(secreto == null)
-                {
-                    responderError(ex, 400, "Primero hay que iniciar la configuracion del doble factor");
-                    return;
-                }
-                if(!TOTPManager.ComprobarCodigo(usuario, secreto, body.optString("code", "")))
-                {
-                    responderError(ex, 400, "Codigo de verificacion incorrecto");
-                    return;
-                }
-                ServerDb.guardarTotp(usuario, confirmar ? totp[0] : null, confirmar);
-                System.out.println("[2FA] " + usuario + (confirmar ? " activo" : " desactivo") + " el doble factor");
-                responderJson(ex, 200, new JSONObject().put("ok", true).put("enabled", confirmar));
-                return;
-            }
-
+                res = TwoFactorService.confirmOrDisable(usuario, "/confirm".equals(accion), body.optString("code", ""));
+                break;
             default:
                 responderError(ex, 404, "Ruta no encontrada");
+                return;
         }
+        responderJson(ex, res.status(), res.body());
     }
 
     /* USUARIOS */
@@ -445,7 +338,7 @@ public class ApiServer
                     .put("fileName", fila[1])
                     .put("owner", fila[2])
                     .put("size", Long.parseLong(fila[3]))
-                    .put("date", fila[4] == null ? "" : fila[4]));
+                    .put("date", fila[4] != null ? fila[4] : ""));
         }
         responderJson(ex, 200, new JSONObject().put("ok", true).put("files", lista));
     }
@@ -489,7 +382,7 @@ public class ApiServer
         JSONObject body = leerPostJson(ex);
         if(body == null) return;
 
-        String fileName = limpiarNombre(body.optString("fileName", ""));
+        String fileName = body.optString("fileName", "").trim();
         long fileSize = body.optLong("fileSize", -1);
         String aesKey = body.optString("aesKey", "");
         int totalChunks = body.optInt("totalChunks", 0);
@@ -499,14 +392,6 @@ public class ApiServer
             responderError(ex, 400, "Faltan datos para iniciar la subida");
             return;
         }
-        long esperados = Math.max(1, (fileSize + StreamManagerServer.PLAIN_CHUNK_BYTES - 1) / StreamManagerServer.PLAIN_CHUNK_BYTES);
-        if(totalChunks != esperados)
-        {
-            responderError(ex, 400, "El numero de bloques no corresponde con el tamanyo del archivo");
-            return;
-        }
-
-        limpiarSubidasCaducadas();
 
         String uploadId = UUID.randomUUID().toString();
         Path rutaArchivo = StreamManagerServer.ReciveStart(uploadId);
@@ -524,8 +409,7 @@ public class ApiServer
                 .put("aesKey", aesKey)
                 .put("totalChunks", totalChunks)
                 .put("storagePath", rutaArchivo.toString())
-                .put("expectedChunk", 0)
-                .put("createdAt", System.currentTimeMillis());
+                .put("expectedChunk", 0);
 
         uploadsActivos.put(uploadId, upload);
         System.out.println("[UPLOAD-INIT] " + usuario + " inicio " + fileName + " (" + totalChunks + " bloques, uploadId=" + uploadId + ")");
@@ -550,10 +434,8 @@ public class ApiServer
             return;
         }
 
-        if(!StreamManagerServer.ReciveChunk(uploadId, ex.getRequestBody(), StreamManagerServer.ENCRYPTED_CHUNK_BYTES))
+        if(!StreamManagerServer.ReciveChunk(uploadId, ex.getRequestBody()))
         {
-            StreamManagerServer.AbortarSubida(uploadId);
-            uploadsActivos.remove(uploadId);
             responderError(ex, 500, "Error al guardar el bloque");
             return;
         }
@@ -572,10 +454,6 @@ public class ApiServer
             return;
         }
 
-        JSONObject body = leerPostJson(ex);
-        if(body == null) return;
-        String firma = body.optString("signature", "");
-
         int totalChunks = upload.getInt("totalChunks");
         if(upload.getInt("expectedChunk") != totalChunks)
         {
@@ -589,13 +467,17 @@ public class ApiServer
             return;
         }
 
+        JSONObject body = leerPostJson(ex);
+        String firma = (body != null) ? body.optString("signature", "") : "";
+        long tamano = upload.optLong("fileSize", 0);
+
         String fileId = ServerDb.guardarArchivo(
                 usuario,
                 upload.getString("fileName"),
                 upload.getString("aesKey"),
                 upload.getString("storagePath"),
                 firma.isEmpty() ? null : firma,
-                upload.getLong("fileSize"));
+                tamano);
 
         if(fileId == null)
         {
@@ -635,7 +517,7 @@ public class ApiServer
                 .put("fileSize", meta.plainFileSize())
                 .put("totalChunks", meta.totalChunks())
                 .put("aesKey", a[3])
-                .put("signature", a[5] == null ? "" : a[5]));
+                .put("signature", a[5] != null ? a[5] : ""));
     }
 
     //Descargar bloque de archivo (GET)
@@ -720,14 +602,14 @@ public class ApiServer
         String auth = ex.getRequestHeaders().getFirst("Authorization");
         String token = (auth != null && auth.startsWith("Bearer ")) ? auth.substring(7).trim() : null;
 
-        if(token == null || !JWTManager.CheckJWT(token))
+        JWTManager.Claims claims = (token != null) ? JWTManager.GetClaims(token) : null;
+        if(claims == null)
         {
             responderError(ex, 401, "No autorizado o JWT caducado");
             return null;
         }
 
-        String payload = new String(Base64.getUrlDecoder().decode(token.split("\\.")[1]), StandardCharsets.UTF_8);
-        return new JSONObject(payload).getString("sub");
+        return claims.subject();
     }
 
     //Comprueba que la peticion sea POST y parsea el cuerpo como JSONObject
@@ -748,47 +630,6 @@ public class ApiServer
             responderError(ex, 400, "JSON invalido");
             return null;
         }
-    }
-
-    private static String parametro(HttpExchange ex, String clave)
-    {
-        String query = ex.getRequestURI().getRawQuery();
-        if(query == null) return "";
-        for(String par : query.split("&"))
-        {
-            int i = par.indexOf('=');
-            if(i > 0 && clave.equals(decUrl(par.substring(0, i))))
-                return decUrl(par.substring(i + 1));
-        }
-        return "";
-    }
-
-    private static String limpiarNombre(String nombre)
-    {
-        String limpio = nombre.replace('\\', '/');
-        limpio = limpio.substring(limpio.lastIndexOf('/') + 1);
-        limpio = limpio.replaceAll("[\\p{Cntrl}]", "").trim();
-        if(limpio.equals(".") || limpio.equals("..")) return "";
-        return limpio.length() > 255 ? limpio.substring(0, 255) : limpio;
-    }
-
-    private static boolean esBase64(String valor, int bytesEsperados)
-    {
-        try { return Base64.getDecoder().decode(valor).length == bytesEsperados; }
-        catch (Exception e) { return false; }
-    }
-
-    private static void limpiarSubidasCaducadas()
-    {
-        long ahora = System.currentTimeMillis();
-        uploadsActivos.entrySet().removeIf(e -> {
-            if(ahora - e.getValue().optLong("createdAt", ahora) > CADUCIDAD_SUBIDA_MS)
-            {
-                StreamManagerServer.AbortarSubida(e.getKey());
-                return true;
-            }
-            return false;
-        });
     }
 
     private static String decUrl(String valor)

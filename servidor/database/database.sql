@@ -5,7 +5,6 @@ CREATE TABLE IF NOT EXISTS USUARIO (
     Public_Key TEXT,
     Private_Key TEXT,
     Salt_de_Login TEXT,
-    Salt_Cliente TEXT,
     TOTP_Secret TEXT,
     TOTP_Activo INTEGER NOT NULL DEFAULT 0
 );

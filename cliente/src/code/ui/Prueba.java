@@ -54,9 +54,7 @@ public class Prueba {
                 protected Void doInBackground() {
                     try {
                         ApiClient.Logout();
-                    } catch (Exception ignored) {
-                        ApiClient.clearSession();
-                    }
+                    } catch (Exception ignored) {}
                     SessionManager.Logout();
                     return null;
                 }
@@ -88,8 +86,7 @@ public class Prueba {
 
                         @Override
                         protected String doInBackground() throws Exception {
-                            byte[] salt = Base64.getDecoder().decode(ApiClient.GetSalt(usuario));
-                            byte[][] partes = PasswordManager.SplitPass(contrasena, salt);
+                            byte[][] partes = PasswordManager.SplitPass(contrasena);
                             Arrays.fill(contrasena, '\0');
 
                             try {
@@ -105,7 +102,7 @@ public class Prueba {
                                     respuesta = new JSONObject(ApiClient.Login(usuario, authSecret, codigo));
                                 }
 
-                                if (!respuesta.optBoolean("ok") || ApiClient.getJwtToken() == null) {
+                                if (!respuesta.optBoolean("ok")) {
                                     error = respuesta.optString("error", "Usuario o contraseña incorrectos.");
                                     if (error.startsWith("Usuario o contrasena")) error = "Usuario o contraseña incorrectos.";
                                     if (error.startsWith("Demasiados")) error = "Demasiados intentos fallidos. Espera 5 minutos.";
@@ -113,6 +110,8 @@ public class Prueba {
                                 }
 
                                 // 2. Sacar los datos de la respuesta (vienen en Base64)
+                                String jwt = respuesta.getString("jwt");
+                                String refreshToken = respuesta.getString("refreshToken");
                                 byte[] publicKeyBytes = Base64.getDecoder().decode(respuesta.getString("publicKey"));
                                 byte[] paquete = Base64.getDecoder().decode(respuesta.getString("privateKeyEnc"));
 
@@ -131,7 +130,7 @@ public class Prueba {
                                 Arrays.fill(privateKeyBytes, (byte) 0);
 
                                 // 5. Guardar la sesión
-                                if (!SessionManager.Login(usuario, privateKey, publicKey, ApiClient.getRefreshToken())) {
+                                if (!SessionManager.Login(usuario, privateKey, publicKey, refreshToken, jwt)) {
                                     return "No se pudo iniciar la sesión.";
                                 }
                                 SessionManager.setDosFactores(respuesta.optBoolean("twoFactor"));
@@ -186,8 +185,7 @@ public class Prueba {
 
                         @Override
                         protected String doInBackground() {
-                            byte[] salt = RandKeyGenerator.GenKey(PasswordManager.LONGITUD_SALT);
-                            byte[][] partes = PasswordManager.SplitPass(contrasena, salt);
+                            byte[][] partes = PasswordManager.SplitPass(contrasena);
                             Arrays.fill(contrasena, '\0');
 
                             // 1. Generar un par de claves RSA nuevo
@@ -215,8 +213,7 @@ public class Prueba {
                                     usuario,
                                     authSecret,
                                     b64.encodeToString(claves.getPublic().getEncoded()), // clave pública
-                                    b64.encodeToString(paquete),
-                                    b64.encodeToString(salt)
+                                    b64.encodeToString(paquete)
                             );
 
                             // 4. null si fue bien; si no, el mensaje de error del servidor
@@ -230,6 +227,11 @@ public class Prueba {
                                 if (!login.optBoolean("ok")) {
                                     return "Cuenta creada, pero no se pudo configurar el doble factor. Puedes activarlo desde «Seguridad».";
                                 }
+                                SessionManager.setTemporalSession(
+                                        usuario,
+                                        login.getString("refreshToken"),
+                                        login.getString("jwt")
+                                );
                             }
                             return null;
                         }
@@ -245,8 +247,9 @@ public class Prueba {
                                     Runnable irAlLogin = () -> new SwingWorker<Void, Void>() {
                                         @Override
                                         protected Void doInBackground() {
-                                            if (ApiClient.getJwtToken() != null) {
-                                                try { ApiClient.Logout(); } catch (Exception ignored) { ApiClient.clearSession(); }
+                                            if (SessionManager.getRefreshToken() != null) {
+                                                try { ApiClient.Logout(); } catch (Exception ignored) {}
+                                                SessionManager.Logout();
                                             }
                                             return null;
                                         }

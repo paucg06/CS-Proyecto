@@ -1,16 +1,13 @@
 package cypher;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 
-import javax.crypto.SecretKeyFactory;
-import javax.crypto.spec.PBEKeySpec;
-
 public class PasswordManager
 {
-    public static final int ITERACIONES_PBKDF2 = 310_000;
-    public static final int LONGITUD_SALT = 32;
 
     //Esta funcion se elminara una vez refactorizado cliente.
     //Old
@@ -54,37 +51,35 @@ public class PasswordManager
     }
 
     //Toma la contrasenya, le aplica hash y la divide en dos byte[].
-    public static byte[][] SplitPass(String password)
+    public static byte[][] SplitPass(char[] password)
     {
-        byte[][] result = new byte[2][];
-        byte[] hashed = CodePass(password.getBytes(StandardCharsets.UTF_8));
-        int mitad = hashed.length / 2;
+        ByteBuffer bb = StandardCharsets.UTF_8.encode(CharBuffer.wrap(password));
+        byte[] bytes = new byte[bb.remaining()];
+        bb.get(bytes);
+        if (bb.hasArray()) Arrays.fill(bb.array(), (byte) 0);
 
+        byte[] hashed = CodePass(bytes);
+        Arrays.fill(bytes, (byte) 0);
+
+        int mitad = hashed.length / 2;
+        byte[][] result = new byte[2][];
         result[0] = Arrays.copyOfRange(hashed, 0, mitad);
         result[1] = Arrays.copyOfRange(hashed, mitad, hashed.length);
+        Arrays.fill(hashed, (byte) 0);
 
         return result;
     }
 
-    public static byte[][] SplitPass(char[] password, byte[] salt)
+    public static byte[][] SplitPass(String password)
     {
-        PBEKeySpec spec = new PBEKeySpec(password, salt, ITERACIONES_PBKDF2, 256);
+        char[] chars = password.toCharArray();
         try
         {
-            byte[] derivada = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
-            byte[][] result = new byte[2][];
-            result[0] = Arrays.copyOfRange(derivada, 0, 16);
-            result[1] = Arrays.copyOfRange(derivada, 16, 32);
-            Arrays.fill(derivada, (byte) 0);
-            return result;
-        }
-        catch (Exception e)
-        {
-            throw new IllegalStateException("PBKDF2 no esta disponible en este entorno.", e);
+            return SplitPass(chars);
         }
         finally
         {
-            spec.clearPassword();
+            Arrays.fill(chars, '\0');
         }
     }
 }

@@ -28,11 +28,12 @@ public class RefreshTokenManager {
         }
     }
 
-    public static boolean CheckRefreshToken(String userId, byte[] tokenOpaco)
+    public static boolean CheckRefreshToken(String userId, String token64)
     {
         try
         {
-            if (userId == null || userId.isBlank() || tokenOpaco == null) return false;
+            if (userId == null || userId.isBlank() || token64 == null || token64.isBlank()) return false;
+            byte[] tokenOpaco = Base64.getDecoder().decode(token64);
             byte[] tokenCodificado = HmacSha256(tokenOpaco, GetSECURITY());
             String tokenHash = Base64.getEncoder().encodeToString(tokenCodificado);
             return ServerDb.obtenerToken(userId, tokenHash) != null;
